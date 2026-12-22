@@ -46,12 +46,22 @@ class Folder:
 
     @functools.cached_property
     def is_ignored(self) -> bool:
-        """Report whether a `.neatfileignore` marker excludes this folder from matching.
+        """Report whether files must not go to this folder.
 
         Returns:
-            bool: True when the folder holds a `.neatfileignore` file.
+            bool: True when the folder holds a `.neatfileignore` file, or cannot be entered, because
+                then no file can go there.
         """
-        return (self.path / NEATFILE_IGNORE_NAME).exists()
+        marker = self.path / NEATFILE_IGNORE_NAME
+        try:
+            return marker.exists()
+        except OSError as error:
+            pp.warning(
+                display_text(
+                    f"Ignoring {self.path}: expected a folder that can be entered ({error})"
+                )
+            )
+            return True
 
     @functools.cached_property
     def resolved_path(self) -> Path:

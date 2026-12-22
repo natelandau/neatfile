@@ -38,7 +38,7 @@ def _is_usable_name(name: str, folder_type: FolderType) -> bool:
     return re.match(pattern=folder_type.pattern, string=name) is not None
 
 
-def _list_children(directory: Path) -> list[Path] | None:
+def _list_children(directory: Path) -> list[Path]:
     """List a folder's entries, warning instead of crashing when the folder cannot be read.
 
     An unreadable folder inside a project should hide only that branch, not stop the whole run.
@@ -47,13 +47,46 @@ def _list_children(directory: Path) -> list[Path] | None:
         directory (Path): Folder to list.
 
     Returns:
-        list[Path] | None: The folder's entries, or None when the folder cannot be read.
+        list[Path]: The folder's entries. Empty when the folder cannot be read.
     """
     try:
         return list(directory.iterdir())
     except OSError as error:
         pp.warning(display_text(f"Skipping {directory}: expected a readable folder ({error})"))
-        return None
+        return []
+
+
+def _list_usable_folders(directory: Path, *, folder_type: FolderType) -> list[Path]:
+    """List the subfolders to index, warning once when some entries cannot be checked.
+
+    A folder can be listed but not entered, and a link can lead into one. Neither should stop the
+    whole run.
+
+    Args:
+        directory (Path): Folder whose entries to check.
+        folder_type (FolderType): Type the subfolders must have at this level.
+
+    Returns:
+        list[Path]: The subfolders with a usable name. Empty when the folder cannot be read.
+    """
+    folders: list[Path] = []
+    has_warned = False
+    for item in _list_children(directory):
+        # The name test comes first so files and rejected names skip the stat in is_dir
+        if not _is_usable_name(name=item.name, folder_type=folder_type):
+            continue
+        try:
+            if item.is_dir():
+                folders.append(item)
+        except OSError as error:
+            if not has_warned:
+                pp.warning(
+                    display_text(
+                        f"Skipping part of {directory}: expected entries that can be opened ({error})"
+                    )
+                )
+            has_warned = True
+    return folders
 
 
 class Project:
@@ -160,15 +193,9 @@ class Project:
             len(JD_LEVELS) - 1 if self.project_type == ProjectType.JD else self.depth - 1
         )
 
-        children: list[Path] | None = _list_children(directory)
-        if children is None:
-            return
-
-        for item in children:
-            # The name test comes first so files and rejected names skip the stat in is_dir
-            if _is_usable_name(name=item.name, folder_type=folder_type) and item.is_dir():
-                yield item, folder_type
-                # A folder link is a place to file into, but entering one to a folder above would
-                # list that folder's subfolders again at every level
-                if level < max_level and not item.is_symlink():
-                    yield from self._scan_folders(directory=item, level=level + 1)
+        for folder in _list_usable_folders(directory, folder_type=folder_type):
+            yield folder, folder_type
+            # A folder link is a place to file into, but entering one to a folder above would
+            # list that folder's subfolders again at every level
+            if level < max_level and not folder.is_symlink():
+                yield from self._scan_folders(directory=folder, level=level + 1)

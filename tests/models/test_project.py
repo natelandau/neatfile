@@ -34,6 +34,26 @@ def test_matchable_folders_skip_ignored_folders_but_keep_their_children(project_
     assert [folder.number for folder in project.matchable_folders] == ["11"]
 
 
+@pytest.mark.parametrize("depth", [1, 3])
+@pytest.mark.parametrize("mode", [0, 0o444], ids=["unlistable", "listable"])
+def test_matchable_folders_skip_folders_that_cannot_be_entered(
+    project_root: Path, capsys: pytest.CaptureFixture[str], depth: int, mode: int
+) -> None:
+    """Verify one locked folder never stops a run that files into the others, and is named."""
+    locked = project_root / "Locked"
+    (locked / "Inside").mkdir(parents=True)
+    (project_root / "Budget").mkdir()
+    locked.chmod(mode)
+
+    try:
+        folders = _make_project(project_root, depth=depth).matchable_folders
+    finally:
+        locked.chmod(0o700)
+
+    assert [folder.name for folder in folders] == ["Budget"]
+    assert "Locked" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(
     ("project_type", "directories", "expected"),
     [
