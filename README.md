@@ -23,7 +23,7 @@ What's the problem here?
 -   Special characters within text
 -   I could go on and on...
 
-`neatfile` is created to solve for these problems by providing an easy CLI to rename and organize files into directories based on your preferences.
+`neatfile` corrects these problems. It renames files and moves them into folders based on your preferences, and it shows you every change before it makes one.
 
 ## Features
 
@@ -31,32 +31,30 @@ What's the problem here?
 
 -   Remove special characters
 -   Trim multiple separators (`word----word` becomes `word-word`)
--   Normalize filenamesto `lowercase`, `uppercase`, `Sentence case`, or `Title Case`
--   Normalize all files to a common word separator (`_`, `-`, ` `, `.`)
+-   Normalize filenames to `lowercase`, `UPPERCASE`, `Sentence case`, `Title Case`, or `camelCase`
+-   Normalize all files to a common word separator (`_`, `-`, ` `, `.`, or none)
 -   Enforce lowercase file extensions
 -   Remove filler words such as "the", "of", and "and"
 -   Split `camelCase` words into separate words (`camel Case`)
 -   Keep new filenames valid on Windows, macOS, and Linux: shorten long names but keep the date and extension, remove characters that Windows refuses (such as `:` and `?`) and a trailing dot or space, and add `_` to Windows device names such as `CON`
+-   Number a name that another file in the run already has, such as `invoice-2.pdf`
+-   Keep a backup of an existing file that a renamed or moved file replaces
 
 ### Date parsing
 
 -   Identify dates in filenames in many different formats and normalize them into a preferred format
--   Keep a date that names a month, week, quarter, half year, or year in a short form, such as `2025-03` or `2024-Q3`, instead of adding a day that the filename does not state
+-   Keep a date that names a month, week, quarter, or half year in a short form, such as `2025-03` or `2024-Q3`, instead of adding a day that the filename does not state. A year alone, such as `2024`, does not count as a date.
 -   Add the date to the beginning or the end of the filename (or remove it entirely)
 -   When the filename has no date, use the date in the file's metadata (photos, PDF, Word, Excel, PowerPoint), then the file's created or modified date
 
 ### File organization
 
 -   Define projects with directory trees in the config file
--   Match terms in filenames to folder names and move files into matching folder
+-   Match terms in filenames to folder names and move files into the matching folder
 -   Use vector matching to find similar terms
 -   Respect the [Johnny Decimal](https://johnnydecimal.com) system, if you use it
 -   Optionally, add `.neatfile` files to directories containing a list of words that will match files
 -   Add a `.neatfileignore` file to directories to exclude that directory from being matched to a project. This will not exclude children of the directory.
-
-### Undo
-
--   Revert the last run of `clean`, `sort`, or `process` with `neatfile undo`
 
 ## Installation
 
@@ -71,66 +69,212 @@ python -m pip install --user neatfile
 ```
 
 > [!NOTE]\
-> The first time you run `neatfile sort`, it downloads a ~30 MB word-embedding model (`potion-base-8M`) used to match terms in filenames against directory names. The model is stored in `$XDG_DATA_HOME/neatfile/models` (default `~/.local/share/neatfile/models`) and is reused by every later run, including after upgrades. Set `NEATFILE_MODEL_DIR` to store it elsewhere.
+> The first time you sort files with `sort` or `process`, neatfile downloads a word-matching model of about 30 MB (`potion-base-8M`). `clean` works without it. The model is stored outside the installed package, in `$XDG_DATA_HOME/neatfile/models` (default `~/.local/share/neatfile/models`). Set `NEATFILE_MODEL_DIR` to store it elsewhere.
 
 ## Quickstart
 
-neatfile has six subcommands:
+neatfile has seven subcommands:
 
 -   `clean` - Clean and normalize filenames
--   `config` - View the user configuration file (or create one)
--   `sort` - Move files into a directory tree
+-   `sort` - Move files into the folders of a project, with their names unchanged
 -   `process` - Clean AND sort files
--   `tree` - Print the project folders that `sort` can move files into. Folders with a `.neatfileignore` file show the label `(ignored)`.
--   `undo` - Revert the last run of `clean`, `sort`, or `process`
-
-To see the help text for a subcommand, run `neatfile <subcommand> --help`.
+-   `undo` - Put the files of the last run back
+-   `history` - List the runs that `undo` can put back
+-   `tree` - Show the folders of a project
+-   `config` - Show your settings, or create a settings file
 
 ### Example usage
 
-Copy the default configuration file into place for you to edit:
+Create a configuration file:
 
 ```console
 $ neatfile config --create
-✅ Success: User config file created: ~/.config/neatfile/config.toml
+✓ Created ~/.config/neatfile/config.toml
 ```
 
-Clean all text files in a directory (with `split_words = true` in the config file)
+In that file, change these settings and add a project at the end. A project is a folder that neatfile sorts files into.
+
+```toml
+date_format    = "%Y-%m-%d"
+separator      = "dash"
+transform_case = "lower"
+
+[projects.work]
+    path = "~/work"
+```
+
+Clean the names of all files in a folder and sort the files into the project:
+
+```bash
+neatfile process --project=work ~/Downloads
+```
+
+neatfile opens the [review screen](#the-review-screen) with every planned change. No file changes until you press Enter. Then neatfile reports what it did:
 
 ```console
-$ neatfile clean *.txt
-✅ Success: CamelCase_with_underscore_separators.txt -> 2025-04-16 Camel Case Underscore Separators.txt
-✅ Success: datestamped sept 04 2023 (signed).txt -> 2023-09-04 Datestamped Signed.txt
-✅ Success: removing.special.characters.$#@.08-05-2024.txt -> 2024-08-05 Removing Special Characters.txt
+✓ 4 files filed in work
+├── finance/budgets/
+│   └── 2025-11-20-invoice-budget.pdf       ← invoice budget.pdf
+├── finance/invoices/
+│   ├── 2025-03-03-invoice-acme.pdf         ← Invoice ACME (2025-03-03).pdf
+│   └── 2025-03-03-invoice-acme-2.pdf       ← Invoice for ACME March 3 2025.PDF
+│       └── numbered, because 2025-03-03-invoice-acme.pdf was taken
+└── marketing/campaigns/
+    └── 2025-11-20-new-campaign-assets.zip  ← new campaign assets.zip
+
+! 1 left where it was
+└── IMG_4431.jpg  no folder matched
+
+Change your mind? neatfile undo
 ```
 
-Sort a file into a specific directory within a project (without cleaning the filename)
+Other common commands:
 
-```console
-$ neatfile sort --project=work 20230904_datestamped_signed.txt
-✅ Success: 20230904_datestamped_signed.txt -> ~/work/administrative/legal/20230904_datestamped_signed.txt
+```bash
+# Clean names and leave the files in their folder
+neatfile clean *.txt
+
+# Sort one file and keep its name
+neatfile sort --project=work contract.pdf
+
+# Look two folder levels deep. By default, neatfile looks only in the folder itself.
+neatfile clean --depth=2 ~/Downloads
+
+# Show the planned changes and change nothing
+neatfile process --dry-run --project=work ~/Downloads
+
+# Apply the changes without a review
+neatfile process --yes --project=work ~/Downloads
 ```
 
-Process a file to clean and sort it
+These options change what a run does:
 
-```console
-$ neatfile process --project=work --date-format=%Y-%m-%d datestamped_20230904_signed.txt
-✅ Success: datestamped_20230904_signed.txt -> ~/work/administrative/legal/2023-09-04 Datestamped Signed.txt
+-   `--date=DATE` uses this date instead of the one in the filename. It needs a date format, from `date_format` or `--date-format`.
+-   `--date-only` adds the date and leaves the rest of the name alone. It also needs a date format.
+-   `--overwrite` replaces existing files without a backup.
+-   `--term=WORD` matches files to folders by this word, for `sort` and `process`. Repeat it for more words.
+-   `-v` explains each change.
+
+For all options, run `neatfile <subcommand> --help`.
+
+neatfile skips symbolic links and shows a warning for each one. It always ignores `__pycache__` folders and names that end in `.DS_Store`, `.neatfile`, or `.stignore`, also when you name such a file on the command line.
+
+With `--yes`, or when the output goes to a file or a pipe, a file that matches two or more folders equally stays where it is, and so does a file that matches no folder. An ambiguous date does not stop a file: neatfile reads the date in the order that `date_first` sets. To see what `--yes` does before you use it, run the command with `--dry-run --yes`.
+
+## The review screen
+
+`clean`, `sort`, and `process` show their planned changes on one screen. If there is nothing to change or decide, the screen does not open.
+
+```text
+╭─ work · 5 files ─────────────────────────────────────────────────────────────╮
+│ Worth a look 2                                                               │
+│   ●! 2025-03-03-invoice-acme-2.pdf                   finance/invoices        │
+│ › ●  ~2025-11-20-invoice-budget.pdf                  finance/budgets         │
+│                                                                              │
+│ Ready 2                                                                      │
+│   ●  2025-03-03-invoice-acme.pdf                     finance/invoices        │
+│   ●  ~2025-11-20-new-campaign-assets.zip             marketing/campaigns     │
+│                                                                              │
+│ No folder found, will stay put 1                                             │
+│   ○  IMG_4431.jpg                                                            │
+╰───────────────────────────────────────────────────────────────────── 2 of 5 ─╯
+╭─ Details ────────────────────────────────────────────────────────────────────╮
+│ Now      invoice budget.pdf                                                  │
+│ After    2025-11-20-invoice-budget.pdf                                       │
+│ Date     2025-11-20, from the file's creation time                           │
+│                                                                              │
+│ › finance/budgets   ━━━━━━━━━─  budgets                                      │
+│   finance/invoices  ━━━━━━━━━─  invoices                                     │
+│   finance           ━━━━──────  finance                                      │
+│   stay here                                                                  │
+│                                                                              │
+│ 2 folders match equally                                                      │
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ⏎ File 4  ←→ folder  space skip  e rename  f find folder  / filter  q quit
 ```
+
+The list has these groups:
+
+-   `Worth a look`: neatfile made a choice that can be wrong. Two or more folders match equally, a date can be read in two ways, or the name is already taken. If you press Enter, these files change too, and a file with equal matches goes to the first folder.
+-   `Ready`: the change is clear.
+-   `No folder found, will stay put`: no folder matches the name. The file stays as it is. Press `f` to choose a folder, or Space to clean its name in its own folder.
+-   `Not found`: a path in your command does not exist.
+
+A filled circle (`●`) marks a file that changes, and an empty circle (`○`) marks a file that does not. An `!` means that the name was taken, so the file gets a number or replaces an existing file. A `~` before a date means that the date comes from the created or modified date of the file, because neatfile found no better one.
+
+| Key | Action |
+| --- | --- |
+| Up, Down, or `k`, `j` | Select a file. Page Up and Page Down move one page |
+| Enter | Apply every included change, also for files that a filter hides |
+| Left, Right | Choose a different folder for the file |
+| Space | Skip the file, or include it again |
+| `e` | Edit the new name |
+| `f` | Search for a folder in the project. Type words from its path, select it with Up, Down, Page Up, or Page Down, and press Enter |
+| `/` | Show only the files whose old or new name contains the text that you type |
+| `q`, Esc | Close the screen and change nothing. If a filter is on, Esc clears the filter first. |
+
+The last folder choice is `stay here`. The file gets its new name but stays in its folder. To leave the name alone too, press Space.
+
+`undo` has a [screen of its own](#undo). Both screens need a terminal of at least 60 columns by 16 rows. In a smaller terminal, or one that cannot redraw its screen (`TERM=dumb`), neatfile prints the planned changes and asks one question: `Apply these changes? [y/N]`.
+
+If the output goes to a terminal but neatfile cannot read keys, it changes nothing and exits with code 1. Add `--yes` to apply the changes without a question.
+
+## Use neatfile in scripts
+
+If the output of `clean`, `sort`, `process`, or `undo` goes to a file or a pipe, neatfile prints one line for each changed file: the old path, a tab, and the new path.
+
+> [!CAUTION]\
+> Add `--dry-run` to test a script. When the output is not a terminal, `clean`, `sort`, and `process` do not ask before they change files, also without `--yes`.
+
+-   Paths are absolute. In a path, a tab prints as `\t`, a line break as `\n` or `\r`, and a backslash as `\\`. On Windows, paths print unchanged.
+-   Messages and errors go to standard error.
+-   With `--dry-run`, the lines show the planned changes.
+-   `undo` needs `--yes`, or it stops with exit code 1. Its lines have the path before the undo first.
+-   `history` prints one line for each run: the time, the command, the number of files, and each folder that the files came from. Tabs separate the fields, and folders have the same escapes.
+
+This Bash script saves the lines and the exit code, then reads each path back exactly, also when a name contains a tab, a line break, or a backslash:
+
+```bash
+neatfile clean ~/Downloads >changes.tsv
+exit_code=$?
+
+while IFS=$'\t' read -r old_field new_field; do
+    # %b changes the escapes back to the original characters
+    printf -v old_path '%b' "$old_field"
+    printf -v new_path '%b' "$new_field"
+    printf 'Renamed %s to %s\n' "$old_path" "$new_path"
+done <changes.tsv
+
+exit "$exit_code"
+```
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Every file changed, needed no change, or was skipped by you. Also when you close the screen or answer no. |
+| 1 | At least one file failed, was not found, or stayed because no single folder matched. Also when no files were found, `undo` could not put a file back, the settings or the undo journal have an error, or neatfile could not read keys to ask you. Also when Ctrl-C, `SIGTERM`, or `SIGHUP` stopped the run. While files move, neatfile first finishes the current file. |
+| 2 | The command line is wrong, such as an unknown option or a missing value. |
+
+Exit code 1 does not mean that nothing changed. The lines on standard output show the files that did. A dry run uses the same codes.
 
 ## Configuration
 
 Define personalized defaults in a configuration file and apply them consistently across all runs.
 
-To create a configuration file. Run `neatfile config --create` to create a configuration file at `~/.config/neatfile/config.toml` or your `$XDG_CONFIG_HOME/neatfile/config.toml` if set.
+To create a configuration file, run `neatfile config --create`. The file is `~/.config/neatfile/config.toml`, or `$XDG_CONFIG_HOME/neatfile/config.toml` if that variable is set. The command never replaces an existing file.
 
-Preferences can also be set on a per project basis within the configuration file.
+The value of `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, or `XDG_STATE_HOME` must be an absolute path or start with `~/`. If it is empty or a relative path, neatfile uses the default folder.
+
+To see every setting, its value, and where you changed it, run `neatfile config`. Add `--project=NAME` to include the settings of a project.
+
+You can also set preferences for a single project in the configuration file.
 
 Values are set in the following order of precedence, highest first:
 
 1. CLI flags
 2. Environment variables
-3. Configuration files, in this order: the project section, the development file, the user file, then the default values in the sample configuration file below.
+3. The project section of the configuration file
+4. The top level of the configuration file
+5. The default values in the sample configuration file below
 
 ### Environment variables
 
@@ -142,104 +286,109 @@ neatfile reads each value as plain text, without quotes. A boolean key accepts `
 NEATFILE_SEPARATOR=underscore neatfile clean report.pdf
 ```
 
-If a value has the wrong type, neatfile prints the key, the source, the value, and the allowed values, then exits with code 1. A boolean in a file must be a TOML boolean, and a list must be a list of strings.
+If a value has the wrong type, neatfile prints the key, the source, the value, and the allowed values, then exits with code 1. A boolean in a file must be a TOML boolean, and a list must be a list of strings. If a key in a file looks like a misspelled setting, neatfile shows a warning with the correct name and continues without that setting.
 
 ### Sample configuration file
 
 ```toml
 # Global settings
-# Override on a per project basis in the [projects] section if needed.
+# A [projects.NAME] section can override each one except undo_history_runs.
 
 # How to interpret ambiguous date formats such as 03-04-12.
 # Defaults to US format with month first.
-# options "day", "month", "year"
+# Options: "day", "month", "year"
 date_first = "month"
 
-# date format
-# If specified, the date will be added to the filename following this format.
-# See https://docs.python.org/3/library/datetime.html#strftime-and-strptime-format-codes for details on how to specify a format.
-# A date that names only a month, week, quarter, half year, or year keeps a short
-# form, such as 2025-03 or 2024-Q3, instead of this format.
-date_format        = ""
+# Format of the date that `clean` and `process` add to the filename. For example: %Y-%m-%d
+# If this is empty, they add no date, and they remove a date that the filename has.
+# See Python datetime docs for format codes:
+# https://docs.python.org/3/library/datetime.html#strftime-and-strptime-format-codes
+# A date that names only a month, week, quarter, or half year keeps a short form,
+# such as 2025-03 or 2024-Q3, instead of this format. A year alone, such as 2024,
+# is not read as a date.
+date_format = ""
 
 # Date to use when neither the filename nor the file's metadata holds one.
 # "created" uses the creation date where the system reports it, else the modified date.
 # Options: "created", "modified"
-date_fallback      = "created"
+date_fallback = "created"
 
-# Ignores dotfiles (files that start with a period) when cleaning a directory.
+# Ignore files and subfolders with a name that starts with a period, also a file that
+# you name on the command line.
 # true or false
-ignore_dotfiles    = true
+ignore_dotfiles = true
 
-# File names matching this regex will be ignored
-ignore_file_regex  = ''
+# Ignore each file and subfolder with a name that this regular expression matches,
+# anywhere in the name. neatfile does not look inside an ignored subfolder.
+# Use single quotes, so that TOML keeps each backslash.
+ignore_file_regex = ''
 
-# List of file names to ignore
-# Useful if there are consistently recurring files that you don't want to clean.
-ignored_files      = []
+# Names of files and subfolders to ignore. Each entry must be the full name.
+# neatfile does not look inside an ignored subfolder.
+ignored_files = []
 
 # Where to insert the date.
-# "before" or "after"
-insert_location    = "before"
+# Options: "before", "after"
+insert_location = "before"
 
 # Force the casing of certain words.
 # Useful for acronyms or proper nouns such as 'iMac', 'CEO', or 'John'
-match_case_list    = []
+match_case_list = []
 
-# Overwrite existing files. true or false.
-# If false, a backup of the original file will be created before a new file is written.
+# What to do with an existing file that a renamed or moved file replaces.
+# If false, neatfile keeps a backup of it. If true, it is lost.
+# true or false
 overwrite_existing = false
 
 # Separator to use between words.
-# Options: "ignore", "underscore", "space", "dash".
-# "ignore" does it's best to keep the original separator.
-separator          = "ignore"
+# Options: "ignore", "underscore", "space", "dash", "period", "none"
+# "ignore" uses the separator that the filename has most often, or an underscore if it has none.
+separator = "ignore"
 
 # Read runs of 4 to 7 digits with no separators, such as 120524 or 9819, as dates.
 # Off by default because such runs are usually invoice numbers, counts, or IDs.
-# Runs of 8 digits, such as 20240512, are always read as dates, as are runs that
-# date_format writes, such as 051224 from %m%d%y.
+# Runs of 8 digits that form a date, such as 20240512, are always read as dates.
+# If date_format writes a run of 4 to 7 digits, such as 051224 from %m%d%y, this is always on.
 # true or false
-short_digit_dates  = false
+short_digit_dates = false
 
 # Split CamelCase words into separate words.
 # true or false
-split_words        = false
+split_words = false
 
 # Extra words to remove from filenames, in addition to the built-in filler words
-stopwords          = []
+stopwords = []
 
 # Remove filler words such as "the", "of", and "and" from filenames.
 # Words in match_case_list are never removed, and IT, US, OR, IN, ON,
 # AT, ME, and AS are kept when written in capitals, even if listed in stopwords.
 # true or false
-strip_stopwords    = true
+strip_stopwords = true
 
 # Transform the case of the filename.
-# Options: "ignore", "lower", "upper", "title", "sentence"
-transform_case     = "ignore"
+# Options: "ignore", "lower", "upper", "title", "sentence", "camelcase"
+# "camelcase" joins the words without a separator.
+transform_case = "ignore"
 
 # Time zone for the dates that neatfile reads from filenames, file metadata, and file dates.
 # Use an IANA time zone name. If you do not set it, neatfile uses the local time zone.
-# tz                 = "America/New_York"
+# tz = "America/New_York"
 
 # Number of recent runs that `undo` can reverse. Each run that renames or
 # moves files counts as one. Set to 0 to turn the undo journal off.
 # Only the top level of the configuration file can set this.
-undo_history_runs  = 50
+undo_history_runs = 50
 
 # Extra terms that `sort` and `process` use to match files to folders.
-# A project section can set its own user_terms.
-# A later layer replaces this list. `--term` flags replace the configured terms.
-user_terms         = []
+# A project section can set its own list, which replaces this one, and `--term`
+# flags replace both.
+user_terms = []
 
 # Override the global settings for specific projects and tell neatfile
 # how to organize files into a directory tree.
 [projects]
+    # Replace project_name with a name of your choice. Use it on the command line: --project=project_name
     [projects.project_name]
-        # The name of the project is used as a command line option. (e.g. --project=project_name)
-        name = ""
-
         # The path to the project's directory
         path = ""
 
@@ -261,12 +410,29 @@ user_terms         = []
 
 ## Directory Matching
 
-neatfile uses smart matching to determine which directory a file belongs in:
+neatfile compares each filename with the folders of the project:
 
-1. **Word Extraction**: Words are extracted from your filename and compared with directory names in your project structure.
-2. **Intelligent Matching**: The system uses both exact matches and vector similarity to find the best directory. For example, a file containing "budget" might match with a "Finance" directory through vector similarity.
-3. **Hierarchical Navigation**: neatfile considers your project's directory tree (up to the configured depth) when finding directories to match files to.
-4. **Ignoring Folders**: If a folder contains a `.neatfileignore` file, it will be ignored when matching files to directories but its children will still be considered.
+-   It compares the words in the filename with the words in each folder name, down to the configured depth.
+-   It uses exact matches and vector similarity. For example, a file with "budget" in its name can match a "Finance" folder.
+-   It skips a folder that contains a `.neatfileignore` file, but still compares the folders below it.
+-   A link to a folder can receive files, but neatfile does not compare the folders inside it.
+
+To see the folders that files can go to, run `neatfile tree`. The tree shows the extra terms of a folder and the label `ignored`:
+
+```console
+$ neatfile tree --project=work
+work  ~/work · files can go to 9 folders
+├── admin
+│   ├── hr  also matches handbook
+│   └── legal
+├── finance
+│   ├── budgets
+│   └── invoices
+├── ignore-me  ignored
+└── marketing
+    ├── campaigns
+    └── social-media
+```
 
 ### Customizing Match Behavior
 
@@ -278,9 +444,9 @@ You can influence how files match to directories in two ways:
     neatfile sort --project=work --term=legal contract.pdf
     ```
 
-    This tells neatfile to include directories that match "legal" when sorting the file even though it doesn't contain the term "legal" in the filename.
+    neatfile also matches folders to "legal", although the filename does not contain that term.
 
-1. **Creating `.neatfile` Files**: Add a .neatfile text file to any directory containing additional terms that should match to that location:
+2. **Creating `.neatfile` Files**: Add a `.neatfile` text file to a directory, with more terms that match it:
 
     ```bash
     # /path/to/work/admin/legal/.neatfile
@@ -291,7 +457,7 @@ You can influence how files match to directories in two ways:
 
     Write one term on each line. neatfile ignores blank lines and lines that start with `#`, including indented ones.
 
-    Now any file containing these terms will preferentially match to the legal directory.
+    A file with one of these terms in its name can then match the `legal` directory.
 
 ### Example Scenario
 
@@ -317,16 +483,15 @@ Configured in config.toml:
 
 ```toml
 [projects.work]
-name = "work"
 path = "/path/to/work"
 depth = 2
 ```
 
-neatfile would automatically:
+If `~/Downloads` contains these three files, `neatfile sort --project=work ~/Downloads` plans these moves:
 
 -   Move `2023_employee_handbook.pdf` to the `hr` directory
--   Sort `Q2_budget_forecast.xlsx` into the `budgets` directory
--   Place `new_campaign_assets.zip` in the `campaigns` directory
+-   Move `Q2_budget_forecast.xlsx` to the `budgets` directory
+-   Move `new_campaign_assets.zip` to the `campaigns` directory
 
 ### Vector matching
 
@@ -334,36 +499,41 @@ Behind the scenes, neatfile uses a language model to find similar terms in a fil
 
 ## Undo
 
-neatfile records each file that `clean`, `sort`, and `process` rename or move. The `neatfile undo` command moves the files of the most recent run back to their original paths. Each later `neatfile undo` reverts the run before it.
+neatfile records each file that `clean`, `sort`, and `process` rename or move. `neatfile undo` moves the files of the last run back to their original paths. Run it again to put back the run before that one.
 
 ```bash
-# Show the files of the last run and ask before restoring them
+# Choose what goes back on a screen
 neatfile undo
 
-# Restore without asking
-neatfile undo --force
+# Put back every file that can go back, without a review
+neatfile undo --yes
 
 # Show what undo will do and change nothing
-neatfile undo -n
+neatfile undo --dry-run
+
+# List the runs that undo can put back, newest first
+neatfile history
 ```
 
-`neatfile undo` always asks for confirmation, even when you did not use `--confirm` for the run. If a run replaced an existing file and kept a backup, undo also moves the backup back to its original name.
+The undo screen lists the files of the last run. Press Enter to put them back, or `q` to close the screen and change nothing. Press Space to keep a file as it is now. When you then press Enter, that file leaves the undo journal, so undo cannot put it back later.
 
-Undo never overwrites or deletes a file. It skips a file and reports the reason in these cases:
+If a run replaced an existing file and kept a backup, undo also moves the backup back. If another file already has that path, the backup stays where it is and undo shows its path.
 
--   Another file has the original name. The file stays in the journal. Move the other file away, then run `neatfile undo` again.
--   The folder of the renamed file does not exist, for example because it is on a drive that is not connected. The file stays in the journal. Connect the drive, then run `neatfile undo` again.
--   The renamed file is not at its new path, but its folder exists. The file moved after the run, so undo cannot find it. Undo removes the file from the journal.
+Undo never overwrites or deletes a file. In these cases it leaves the file alone and shows the reason:
 
-If the run kept a backup of a file that it replaced, undo moves the backup back to that path, also when it cannot find the renamed file. If another file already has that path, the backup stays where it is and undo shows the backup path.
+-   Another file has the original name. Move the other file, then run `neatfile undo` again.
+-   The folder of the renamed file is missing, for example because its drive is not connected. Bring the folder back, then run `neatfile undo` again. If the folder is gone, select each waiting file on the undo screen and press Space to let it go. Then press Enter one time to remove all of these files from the journal, so that undo can reach older runs. If many files wait for a folder, it is quicker to bring the folder back.
+-   The renamed file is not at its path, but its folder exists. The file leaves the journal, because undo cannot find it.
 
-If undo skips a file or removes it from the journal, the command exits with code 1. The next `neatfile undo` finishes the skipped files of that run before it reverts an older run.
+While files of a run wait for a name or a folder, the next `neatfile undo` works on that run again before it goes to an older one.
 
-The journal is at `$XDG_STATE_HOME/neatfile/undo-journal.jsonl`. If `XDG_STATE_HOME` is not set, the journal is at `~/.local/state/neatfile/undo-journal.jsonl`. The `undo_history_runs` setting sets how many runs the journal keeps. If the journal has a line that neatfile cannot read, undo shows the line number. The next change to the journal removes that line. An undo and a run that renames or moves files both change the journal.
+Undo knows files only by their path. If you move a file by hand after a run, undo can report it as not found. If you put a different file at the same path, undo can take it for the original and move it.
+
+The journal is at `$XDG_STATE_HOME/neatfile/undo-journal.jsonl`. If `XDG_STATE_HOME` is not set, the journal is at `~/.local/state/neatfile/undo-journal.jsonl`. The `undo_history_runs` setting sets how many runs the journal keeps. If the journal has a line that neatfile cannot read, undo shows the line number. The next change to the journal removes that line.
 
 ## Caveats
 
-`neatfile` is built for my own personal use. While this cli is thoroughly tested, I make no warranties for any data loss or other issuesthat may result from use. I strongly recommend running in `--dry-run` mode prior to committing changes.
+`neatfile` is built for my own personal use. While this CLI is thoroughly tested, I make no warranties for any data loss or other issues that result from use. Read the review screen before you press Enter, and use `--dry-run` before you use `--yes`.
 
 ## Contributing
 

@@ -10,14 +10,17 @@
         "cappa>=0.33.0",
         "datefind>=1.0.1,<2",
         "exifread>=3.5.1,<4",
-        "huggingface-hub>=1.33.0,<3",
+        "httpx2>=2.0.0,<3",
+        "huggingface-hub>=2.0.0,<3",
         "model2vec>=0.10.0,<1",
         "nclutils>=4.0.0,<5",
         "numpy>=2.5.5,<3",
+        "prompt-toolkit>=3.0.53,<4",
         "pypdf>=7.1.1,<8",
-        "questionary>=2.1.1,<3",
         "rich>=15.0.0",
+        "safetensors>=0.8.0,<1",
         "simplemma>=2.0.0,<3",
+        "tokenizers>=0.23.3,<1",
         "tzlocal>=5.4.5,<6",
     ]
     description = "CLI to automatically normalize and organize your files based on customizable rules."
@@ -99,7 +102,7 @@
 
 [tool.ty] # https://docs.astral.sh/ty/reference/configuration/
     [tool.ty.src]
-        include = ["src", "tests"]
+        include = ["conftest.py", "scripts", "src", "tests"]
 
 [tool.ruff] # https://github.com/charliermarsh/ruff
     fix           = true
@@ -142,7 +145,7 @@
             "PLR6301",
             "S101",
             "SLF001",  # Private member accessed
-        ], "duties.py" = ["ANN001"] }
+        ], "duties.py" = ["ANN001"], "scripts/*.py" = ["INP001"] }
         select = ["ALL"]
         unfixable = [
             "ERA001", # Commented out code

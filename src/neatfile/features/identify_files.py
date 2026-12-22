@@ -3,14 +3,15 @@
 import os
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
-import cappa
 from nclutils import pp
 
 from neatfile.config import Config
 from neatfile.constants import ALWAYS_IGNORE_FILES_REGEXES
-from neatfile.utils.paths import display_path
+from neatfile.utils.paths import PathMatcher, display_path
+from neatfile.utils.text import display_text
 
 
 def _is_ignored_file(file: Path, config: Config) -> bool:
@@ -33,33 +34,61 @@ def _is_ignored_file(file: Path, config: Config) -> bool:
     )
 
 
-def _process_file(path: Path, files: list[Path], config: Config) -> None:
-    """Add a file to the list of processable files unless it is a symlink or matches an ignore rule.
+@dataclass(frozen=True)
+class FoundFiles:
+    """Hold the outcome of looking for processable files.
+
+    Attributes:
+        files (tuple[Path, ...]): Absolute paths of the files to process, each file once, sorted.
+        sources (tuple[Path, ...]): The path of each file in `files`, with its folder resolved.
+        not_found (tuple[Path, ...]): Paths named on the command line that do not exist.
+        ignored_count (int): Files and folders skipped by an ignore rule or as symbolic links.
+    """
+
+    files: tuple[Path, ...]
+    sources: tuple[Path, ...]
+    not_found: tuple[Path, ...]
+    ignored_count: int
+
+
+@dataclass
+class _Search:
+    """Collect what a search finds while it walks."""
+
+    files: list[Path] = field(default_factory=list)
+    not_found: list[Path] = field(default_factory=list)
+    ignored_count: int = 0
+
+
+def _process_file(path: Path, search: _Search, config: Config) -> None:
+    """Add a file to the search results unless it is a symlink or matches an ignore rule.
 
     Args:
         path (Path): The file to evaluate
-        files (list[Path]): List to store found processable files
+        search (_Search): Where found files and skips are collected
         config (Config): The settings that hold the ignore rules
     """
     if path.is_symlink():
-        pp.warning(f"Symlink: `{display_path(path)}`")
+        pp.warning(display_text(f"Symlink: `{display_path(path)}`"))
+        search.ignored_count += 1
         return
 
     if _is_ignored_file(file=path, config=config):
-        pp.debug(f"Ignored: `{display_path(path)}`")
+        pp.debug(display_text(f"Ignored: `{display_path(path)}`"))
+        search.ignored_count += 1
         return
 
-    files.append(path.absolute())
+    search.files.append(path.absolute())
 
 
-def _walk_directory(directory: Path, files: list[Path], *, config: Config, max_depth: int) -> None:
+def _walk_directory(directory: Path, search: _Search, *, config: Config, max_depth: int) -> None:
     """Walk a directory down to the search depth and collect processable files.
 
     The ignore rules judge file names, so a directory named on the command line is always entered even when its own name would be ignored. Subdirectories met during the walk are pruned when their name matches an ignore rule or when they are symlinks.
 
     Args:
         directory (Path): The directory to walk
-        files (list[Path]): List to store found processable files
+        search (_Search): Where found files and skips are collected
         config (Config): The settings that hold the ignore rules
         max_depth (int): Deepest directory level to collect files from, where 1 is the directory itself
     """
@@ -76,43 +105,42 @@ def _walk_directory(directory: Path, files: list[Path], *, config: Config, max_d
         for dirname in list(dirnames):
             subdirectory = root_path / dirname
             if subdirectory.is_symlink():
-                pp.warning(f"Symlink: `{display_path(subdirectory)}`")
+                pp.warning(display_text(f"Symlink: `{display_path(subdirectory)}`"))
+                search.ignored_count += 1
                 dirnames.remove(dirname)
             elif _is_ignored_file(file=subdirectory, config=config):
-                pp.debug(f"Ignored: `{display_path(subdirectory)}`")
+                pp.debug(display_text(f"Ignored: `{display_path(subdirectory)}`"))
+                search.ignored_count += 1
                 dirnames.remove(dirname)
 
         for filename in filenames:
-            _process_file(path=root_path / filename, files=files, config=config)
+            _process_file(path=root_path / filename, search=search, config=config)
 
 
-def _process_path(path: Path, files: list[Path], *, config: Config, max_depth: int) -> None:
-    """Process a path and add any valid files to the list of processable files.
+def _process_path(path: Path, search: _Search, *, config: Config, max_depth: int) -> None:
+    """Process a path and add any valid files to the search results.
 
     Args:
         path (Path): The path to process
-        files (list[Path]): List to store found processable files
+        search (_Search): Where found files, missing paths, and skips are collected
         config (Config): The settings that hold the ignore rules
         max_depth (int): Deepest directory level to collect files from
-
-    Raises:
-        cappa.Exit: If the path does not exist
     """
     if not path.exists():
-        pp.error(f"Not found: `{display_path(path)}`")
-        raise cappa.Exit(code=1)
-
-    if path.is_dir() and not path.is_symlink():
-        _walk_directory(directory=path, files=files, config=config, max_depth=max_depth)
+        search.not_found.append(path)
         return
 
-    _process_file(path=path, files=files, config=config)
+    if path.is_dir() and not path.is_symlink():
+        _walk_directory(directory=path, search=search, config=config, max_depth=max_depth)
+        return
+
+    _process_file(path=path, search=search, config=config)
 
 
-def find_processable_files(paths: Sequence[Path], *, config: Config, max_depth: int) -> list[Path]:
+def find_processable_files(paths: Sequence[Path], *, config: Config, max_depth: int) -> FoundFiles:
     """Recursively find all processable files from a list of paths.
 
-    Search through the provided paths and their subdirectories to find files that should be processed, excluding symlinks and ignored files. For directories, only search to `max_depth`.
+    Search through the provided paths and their subdirectories to find files that should be processed, excluding symlinks and ignored files. For directories, only search to `max_depth`. A file reached through more than one path is listed once.
 
     Args:
         paths (Sequence[Path]): File or directory paths to search
@@ -120,24 +148,27 @@ def find_processable_files(paths: Sequence[Path], *, config: Config, max_depth: 
         max_depth (int): Deepest directory level to collect files from, where 1 is the directory itself
 
     Returns:
-        list[Path]: Sorted list of absolute paths to processable files
-
-    Raises:
-        cappa.Exit: If no processable files are found
+        FoundFiles: The files to process, the paths that do not exist, and the count of skipped entries.
     """
-    if not paths:
-        return []
+    search = _Search()
+    for path in paths:
+        file_path = path.expanduser().absolute()
+        _process_path(path=file_path, search=search, config=config, max_depth=max_depth)
 
-    files: list[Path] = []
-    with pp.step(
-        "Processing Files...",
-    ):
-        for path in paths:
-            file_path = path.expanduser().absolute()
-            _process_path(path=file_path, files=files, config=config, max_depth=max_depth)
+    # A link, `..`, or another letter case on a case-insensitive disk names a file a second time
+    resolved_folders: dict[Path, Path] = {}
+    matcher = PathMatcher()
+    distinct: dict[Path, tuple[Path, Path]] = {}
+    for file in search.files:
+        if file.parent not in resolved_folders:
+            resolved_folders[file.parent] = file.parent.resolve()
+        source = resolved_folders[file.parent] / file.name
+        distinct.setdefault(matcher.representative(source), (source, file))
 
-    if not files:
-        pp.error("No files found. Run with `-v` to see what files are being ignored.")
-        raise cappa.Exit(code=1)
-
-    return sorted(set(files))
+    found = sorted(distinct.values())
+    return FoundFiles(
+        files=tuple(file for _, file in found),
+        sources=tuple(source for source, _ in found),
+        not_found=tuple(search.not_found),
+        ignored_count=search.ignored_count,
+    )

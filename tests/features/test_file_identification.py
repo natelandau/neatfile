@@ -10,6 +10,7 @@ from cappa.base import invoke
 from nclutils import pp
 
 from neatfile.cli import NeatFile, configure_output
+from neatfile.commands import NO_FILES_MESSAGE
 from neatfile.features import find_processable_files
 
 
@@ -61,11 +62,11 @@ def test_respect_ignore_file_regex(mock_files, default_config, debug):
     config = replace(default_config, ignore_file_regex=re.compile("^file2.txt$"))
 
     # When: Finding processable files
-    files = find_processable_files([mock_files], config=config, max_depth=1)
+    files = find_processable_files([mock_files], config=config, max_depth=1).files
 
     # Then: Only file1.txt is found, file2.txt is ignored
     assert len(files) == 1
-    assert files == [mock_files / "file1.txt"]
+    assert files == (mock_files / "file1.txt",)
     assert mock_files / "file2.txt" not in files
 
 
@@ -75,11 +76,11 @@ def test_respect_ignore_files(mock_files, default_config, debug):
     config = replace(default_config, ignored_files=("file2.txt",))
 
     # When: Finding processable files
-    files = find_processable_files([mock_files], config=config, max_depth=1)
+    files = find_processable_files([mock_files], config=config, max_depth=1).files
 
     # Then: Only file1.txt is found, file2.txt is ignored
     assert len(files) == 1
-    assert files == [mock_files / "file1.txt"]
+    assert files == (mock_files / "file1.txt",)
     assert mock_files / "file2.txt" not in files
 
 
@@ -95,7 +96,7 @@ def test_dont_find_symlink(mock_files, capsys, debug):
     # Then: Warning is shown and no files are found
     _, stderr = capsys.readouterr()
     assert "Symlink: `file3.txt`" in stderr
-    assert "No files found" in stderr
+    assert NO_FILES_MESSAGE.format(command="clean", searched="file3.txt") in stderr
 
 
 def test_dont_find_dotfiles(mock_files, capsys, debug):
@@ -109,69 +110,93 @@ def test_dont_find_dotfiles(mock_files, capsys, debug):
 
     # Then: File is ignored and no files are found
     stdout, stderr = capsys.readouterr()
-    assert "Ignored: `.dotfile`" in stdout
-    assert "No files found" in stderr
+    assert not stdout
+    assert "Ignored: `.dotfile`" in stderr
+    assert NO_FILES_MESSAGE.format(command="clean", searched=".dotfile") in stderr
 
 
 def test_find_multiple_files_in_directory_path(mock_files, default_config, debug):
     """Verify multiple files in a directory are found and processed."""
-    files = find_processable_files([mock_files / "one"], config=default_config, max_depth=1)
+    files = find_processable_files([mock_files / "one"], config=default_config, max_depth=1).files
     # debug(mock_files / "one")
     # debug(files)
     assert len(files) == 2
-    assert files == [mock_files / "one" / "file1.txt", mock_files / "one" / "file2.txt"]
+    assert files == (mock_files / "one" / "file1.txt", mock_files / "one" / "file2.txt")
 
 
 def test_find_files_in_directory_path(mock_files, default_config, debug):
     """Verify files in a directory are found and processed."""
-    files = find_processable_files([mock_files / "two"], config=default_config, max_depth=1)
+    files = find_processable_files([mock_files / "two"], config=default_config, max_depth=1).files
     # debug(files)
     assert len(files) == 1
-    assert files == [mock_files / "two" / "file1.txt"]
+    assert files == (mock_files / "two" / "file1.txt",)
 
 
-def test_exit_if_path_does_not_exist(mock_files, default_config, debug):
-    """Verify files in a directory are found and processed."""
-    with pytest.raises(cappa.Exit):
-        find_processable_files(
-            [mock_files / "two" / "does_not_exist"], config=default_config, max_depth=1
-        )
+def test_missing_path_does_not_stop_the_rest(mock_files, default_config, debug):
+    """Verify a path that does not exist is reported while the other paths are still searched."""
+    missing = mock_files / "two" / "does_not_exist"
+    real = mock_files / "file1.txt"
+
+    found = find_processable_files([missing, real], config=default_config, max_depth=1)
+
+    assert found.not_found == (missing,)
+    assert found.files == (real,)
+
+
+def test_skipped_files_and_folders_are_counted(tmp_path, default_config, debug):
+    """Verify ignored entries and symbolic links are counted, not listed."""
+    root = tmp_path / "counted"
+    (root / ".hidden").mkdir(parents=True)
+    (root / ".hidden" / "inside.txt").touch()
+    (root / "real").mkdir()
+    (root / "real" / "kept.txt").touch()
+    (root / ".dotfile").touch()
+    (root / "linked_dir").symlink_to(root / "real")
+    (root / "linked_file.txt").symlink_to(root / "real" / "kept.txt")
+
+    found = find_processable_files([root], config=default_config, max_depth=3)
+
+    # The hidden folder, the hidden file, and the two symbolic links
+    assert found.ignored_count == 4
+    assert found.files == (root / "real" / "kept.txt",)
 
 
 def test_find_files_in_directory_path_with_depth_2(mock_files, default_config, debug):
     """Verify files in a directory are found and processed."""
-    files = find_processable_files([mock_files / "two"], config=default_config, max_depth=2)
+    files = find_processable_files([mock_files / "two"], config=default_config, max_depth=2).files
     # debug(files)
     assert len(files) == 3
-    assert files == [
+    assert files == (
         mock_files / "two" / "file1.txt",
         mock_files / "two" / "four" / "file1.txt",
         mock_files / "two" / "three" / "file1.txt",
-    ]
+    )
 
 
 def test_find_files_in_directory_path_with_depth_3(mock_files, default_config, debug):
     """Verify files in a directory are found and processed."""
-    files = find_processable_files([mock_files / "two"], config=default_config, max_depth=3)
+    files = find_processable_files([mock_files / "two"], config=default_config, max_depth=3).files
     # debug(files)
     assert len(files) == 4
-    assert files == [
+    assert files == (
         mock_files / "two" / "file1.txt",
         mock_files / "two" / "four" / "file1.txt",
         mock_files / "two" / "four" / "five" / "file1.txt",
         mock_files / "two" / "three" / "file1.txt",
-    ]
+    )
 
 
 def test_walk_explicit_dot_directory(mock_files, default_config, debug):
     """Verify a dot-directory named on the command line is walked even when ignore_dotfiles is true."""
-    files = find_processable_files([mock_files / ".hidden"], config=default_config, max_depth=1)
-    assert files == [mock_files / ".hidden" / "file1.txt"]
+    files = find_processable_files(
+        [mock_files / ".hidden"], config=default_config, max_depth=1
+    ).files
+    assert files == (mock_files / ".hidden" / "file1.txt",)
 
 
 def test_prune_dot_directories_during_walk(mock_files, default_config, debug):
     """Verify dot-directories met below the start path are skipped when ignore_dotfiles is true."""
-    files = find_processable_files([mock_files / "two"], config=default_config, max_depth=2)
+    files = find_processable_files([mock_files / "two"], config=default_config, max_depth=2).files
     assert mock_files / "two" / ".hidden" / "file1.txt" not in files
     assert len(files) == 3
 
@@ -179,7 +204,7 @@ def test_prune_dot_directories_during_walk(mock_files, default_config, debug):
 def test_walk_dot_directories_when_dotfiles_allowed(mock_files, default_config, debug):
     """Verify dot-directories below the start path are walked when ignore_dotfiles is false."""
     config = replace(default_config, ignore_dotfiles=False)
-    files = find_processable_files([mock_files / "two"], config=config, max_depth=2)
+    files = find_processable_files([mock_files / "two"], config=config, max_depth=2).files
     assert mock_files / "two" / ".hidden" / "file1.txt" in files
     assert len(files) == 4
 
@@ -187,9 +212,23 @@ def test_walk_dot_directories_when_dotfiles_allowed(mock_files, default_config, 
 def test_dont_descend_symlinked_directory(mock_files, default_config, capsys, debug):
     """Verify a symlinked directory met during the walk is reported and not entered."""
     pp.configure(verbosity=1)
-    files = find_processable_files([mock_files / "two"], config=default_config, max_depth=3)
+    files = find_processable_files([mock_files / "two"], config=default_config, max_depth=3).files
     _, stderr = capsys.readouterr()
     assert "Symlink: `" in stderr
     assert "linked_dir" in stderr
     assert not any("linked_dir" in str(f) for f in files)
     assert len(files) == 4
+
+
+def test_hard_links_of_one_file_are_each_found(tmp_path, default_config):
+    """Verify two names of one file are both found, while a second path to one name counts once."""
+    first = tmp_path / "first.txt"
+    first.write_text("content")
+    second = tmp_path / "second.txt"
+    second.hardlink_to(first)
+    through_parent = tmp_path / "inner" / ".." / "first.txt"
+    (tmp_path / "inner").mkdir()
+
+    found = find_processable_files([tmp_path, through_parent], config=default_config, max_depth=1)
+
+    assert found.files == (first, second)

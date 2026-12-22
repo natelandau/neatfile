@@ -1,24 +1,25 @@
 """Tests for filename cleaning helpers."""
 
+import os
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
 from datefind import FoundDate
 
 from neatfile.config import Config
-from neatfile.constants import InsertLocation, Separator, TransformCase
+from neatfile.constants import DateFirst, InsertLocation, Separator, TransformCase
 from neatfile.features.cleaning import (
-    DATE_NOT_FOUND_MESSAGE,
     MAX_FILENAME_BYTES,
     NAME_TOO_LONG_MESSAGE,
-    _truncate_to_bytes,
     clean_name,
     parse_date_option,
+    portable_name,
 )
-from neatfile.models import File
+from neatfile.models import DateSource, File, FileDate
+from neatfile.utils.strings import truncate_to_bytes
 
 
 def _planned_name(
@@ -27,7 +28,7 @@ def _planned_name(
     config: Config,
     override_date: FoundDate | None = None,
     date_only: bool = False,
-    fallback_date: Callable[[], datetime] | None = None,
+    fallback_date: Callable[[], FileDate] | None = None,
 ) -> str:
     """Return the cleaned filename for `name`, split into stem and suffix the way neatfile does."""
     file = File(Path(name))
@@ -247,6 +248,15 @@ def test_clean_name_fits_filename_byte_limit(
     assert planned.endswith(f"_{last_word}.pdf")
 
 
+def test_date_only_keeps_bytes_that_are_not_text(dated_config: Config) -> None:
+    """Verify a name that is not valid UTF-8 gets its date and keeps every other byte."""
+    name: str = os.fsdecode(b"2024-01-01 note\xe9.txt")
+
+    planned: str = _planned_name(name, config=dated_config, date_only=True)
+
+    assert os.fsencode(planned) == b"2024-01-01 note\xe9.txt"
+
+
 def test_clean_name_keeps_name_when_date_and_extension_do_not_fit(
     dated_config: Config, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -268,21 +278,13 @@ def test_clean_name_keeps_name_when_date_and_extension_do_not_fit(
         pytest.param("FirstSecondThird", 13, "FirstSecond", id="camel-case-words"),
         pytest.param("aaa-bbb ccc_ddd", 13, "aaa-bbb ccc", id="mixed-separators"),
         pytest.param("abcdefghij", 4, "abcd", id="single-long-word"),
+        pytest.param("ab\udce9cdefghij", 6, "ab\udce9cde", id="byte-that-is-not-utf8"),
+        pytest.param("ab\u00e9cd", 3, "ab", id="cut-inside-multibyte-character"),
     ],
 )
 def test_truncate_to_bytes_keeps_whole_words(text: str, max_bytes: int, expected: str) -> None:
     """Verify a shortened name ends on the last whole word that fits."""
-    assert _truncate_to_bytes(text=text, max_bytes=max_bytes) == expected
-
-
-def test_parse_date_option_warns_when_value_has_no_date(
-    dated_config: Config, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Verify an unparsable `--date` value is reported rather than silently ignored."""
-    assert parse_date_option("soon", config=dated_config) is None
-
-    output = capsys.readouterr()
-    assert DATE_NOT_FOUND_MESSAGE.format(value="soon") in output.out + output.err
+    assert truncate_to_bytes(text=text, max_bytes=max_bytes) == expected
 
 
 @pytest.mark.parametrize(
@@ -344,19 +346,178 @@ def test_clean_name_stopwords(
 
 def test_clean_name_uses_fallback_date_only_when_name_has_none(dated_config: Config) -> None:
     """Verify the fallback date names an undated file and never replaces a date in the name."""
-    created = datetime(2020, 1, 2, tzinfo=UTC)
+    created_date = FileDate(value=datetime(2020, 1, 2, tzinfo=UTC), source=DateSource.CREATED)
 
-    assert _planned_name("notes.txt", config=dated_config, fallback_date=lambda: created) == (
+    assert _planned_name("notes.txt", config=dated_config, fallback_date=lambda: created_date) == (
         "2020-01-02_Notes.txt"
     )
     assert _planned_name("notes.txt", config=dated_config) == "Notes.txt"
     assert (
-        _planned_name("notes 2024-05-06.txt", config=dated_config, fallback_date=lambda: created)
+        _planned_name(
+            "notes 2024-05-06.txt", config=dated_config, fallback_date=lambda: created_date
+        )
         == "2024-05-06 Notes.txt"
     )
     # A short digit date that `date_format` itself writes still reads as the name's date
     short_format_config = replace(dated_config, date_format="%m%d%y")
     assert (
-        _planned_name("050624 notes.txt", config=short_format_config, fallback_date=lambda: created)
+        _planned_name(
+            "050624 notes.txt", config=short_format_config, fallback_date=lambda: created_date
+        )
         == "050624 Notes.txt"
     )
+
+
+@pytest.mark.parametrize(
+    ("stem", "date_first", "expected"),
+    [
+        pytest.param("notes 4 3 25", DateFirst.MONTH, date(2025, 3, 4), id="month-first"),
+        pytest.param("notes 4 3 25", DateFirst.DAY, date(2025, 4, 3), id="day-first"),
+        pytest.param("notes 2024-02-01", DateFirst.MONTH, None, id="year-first-is-clear"),
+        pytest.param("notes 20240201", DateFirst.MONTH, None, id="digits-year-first-is-clear"),
+        pytest.param("notes 13-4-25", DateFirst.DAY, None, id="only-one-reading"),
+        pytest.param("notes 4-4-25", DateFirst.MONTH, None, id="same-either-way"),
+        pytest.param("March 3 2025", DateFirst.MONTH, None, id="month-name"),
+        pytest.param("notes 01022024", DateFirst.MONTH, date(2024, 2, 1), id="digits-year-last"),
+    ],
+)
+def test_clean_name_reports_other_date_reading(
+    default_config: Config, stem: str, date_first: DateFirst, expected: date | None
+) -> None:
+    """Verify an ambiguous numeric date in the name reports the reading it did not use."""
+    config = replace(default_config, date_format="%Y-%m-%d", date_first=date_first)
+
+    cleaned = clean_name(
+        stem=stem, suffix=".txt", config=config, override_date=None, date_only=False
+    )
+
+    assert cleaned.date is not None
+    assert cleaned.date.source == DateSource.NAME
+    assert cleaned.date.other_reading == expected
+
+
+def test_clean_name_reports_date_from_each_source(dated_config: Config) -> None:
+    """Verify the planned date records its day, source, and the text written into the name."""
+    fallback = FileDate(value=datetime(2020, 1, 2, 9, tzinfo=UTC), source=DateSource.PHOTO)
+    option = parse_date_option("2021-06-07", config=dated_config)
+
+    from_name = clean_name(
+        stem="notes 2024-05-06",
+        suffix=".txt",
+        config=dated_config,
+        override_date=None,
+        date_only=False,
+        fallback_date=lambda: fallback,
+    )
+    from_option = clean_name(
+        stem="notes",
+        suffix=".txt",
+        config=dated_config,
+        override_date=option,
+        date_only=False,
+        fallback_date=lambda: fallback,
+    )
+    from_file = clean_name(
+        stem="notes",
+        suffix=".txt",
+        config=dated_config,
+        override_date=None,
+        date_only=False,
+        fallback_date=lambda: fallback,
+    )
+    undated = clean_name(
+        stem="notes", suffix=".txt", config=dated_config, override_date=None, date_only=False
+    )
+
+    assert from_name.date is not None
+    assert (from_name.date.text, from_name.date.value, from_name.date.source) == (
+        "2024-05-06",
+        date(2024, 5, 6),
+        DateSource.NAME,
+    )
+    assert from_name.date.matched_text == "2024-05-06"
+    assert from_option.date is not None
+    assert (from_option.date.value, from_option.date.source) == (
+        date(2021, 6, 7),
+        DateSource.OPTION,
+    )
+    assert from_file.date is not None
+    assert (from_file.date.value, from_file.date.source) == (date(2020, 1, 2), DateSource.PHOTO)
+    assert undated.date is None
+
+
+def test_clean_name_reports_separator(default_config: Config) -> None:
+    """Verify the separator used to join the words is reported."""
+    config = replace(default_config, separator=Separator.UNDERSCORE)
+
+    cleaned = clean_name(
+        stem="my notes", suffix=".txt", config=config, override_date=None, date_only=False
+    )
+
+    assert cleaned.separator == "_"
+
+
+@pytest.mark.parametrize(
+    ("stem", "strip_stopwords", "date_only", "expected"),
+    [
+        pytest.param("Invoice for the ACME", True, False, ("for", "the"), id="in-name-order"),
+        pytest.param("Invoice for the ACME", False, False, (), id="stripping-off"),
+        pytest.param("Invoice for the ACME", True, True, (), id="date-only"),
+        pytest.param("the of", True, False, (), id="original-tokens-kept"),
+    ],
+)
+def test_clean_name_reports_removed_words(
+    default_config: Config,
+    stem: str,
+    strip_stopwords: bool,
+    date_only: bool,
+    expected: tuple[str, ...],
+) -> None:
+    """Verify the filler words that stopword removal dropped are reported."""
+    config = replace(default_config, date_format="", strip_stopwords=strip_stopwords)
+
+    cleaned = clean_name(
+        stem=stem, suffix=".txt", config=config, override_date=None, date_only=date_only
+    )
+
+    assert cleaned.removed_words == expected
+
+
+@pytest.mark.parametrize(
+    ("typed", "expected"),
+    [
+        ("a:b.txt", "ab.txt"),
+        ("CON.txt", "CON_.txt"),
+        ("a/b.PDF", "ab.PDF"),
+        ("", None),
+        ("..", None),
+        ("...", None),
+        ("a.txt ", "a.txt"),
+        ("a.txt. .", "a.txt"),
+        (" .txt", None),
+        (".env", ".env"),
+        (".", None),
+        ("///", None),
+    ],
+)
+def test_portable_name(typed: str, expected: str | None) -> None:
+    """Verify a typed name is made valid on every system, or rejected when nothing is left."""
+    assert portable_name(typed) == expected
+
+
+def test_portable_name_fits_filename_byte_limit() -> None:
+    """Verify a typed name that is too long is shortened and keeps its extension."""
+    result = portable_name(f"{'word ' * 80}.txt")
+
+    assert result is not None
+    assert result.endswith(".txt")
+    assert len(result.encode()) <= MAX_FILENAME_BYTES
+
+
+def test_portable_name_keeps_a_compound_extension_whole() -> None:
+    """Verify shortening a long name keeps an extension such as `.tar.gz` intact."""
+    result = portable_name(f"{'word ' * 80}.tar.gz")
+
+    assert result is not None
+    assert result.endswith(".tar.gz")
+    assert len(result.encode()) <= MAX_FILENAME_BYTES

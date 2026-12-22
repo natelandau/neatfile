@@ -1,12 +1,26 @@
 """String utilities."""
 
 import re
+import unicodedata
+from itertools import accumulate, takewhile
 
 from neatfile.constants import (
     SEPARATOR_CHARACTERS,
     Separator,
     TransformCase,
 )
+
+
+def comparable_text(text: str) -> str:
+    """Return text in a form that compares equal whatever its case and however accents are stored.
+
+    Args:
+        text (str): The text to compare, or to look for or in.
+
+    Returns:
+        str: The text in Unicode normal form C, with case folded.
+    """
+    return unicodedata.normalize("NFC", text).casefold()
 
 
 def match_case(tokens: list[str], match_case_list: tuple[str, ...] = ()) -> list[str]:
@@ -118,10 +132,10 @@ def strip_special_chars(tokens: list[str]) -> list[str]:
     return [cleaned for token in tokens if (cleaned := re.sub(r"[\W_]", "", token))]
 
 
-def strip_stopwords(
+def split_stopwords(
     tokens: list[str], *, stopwords: frozenset[str], protected_words: frozenset[str] = frozenset()
-) -> list[str]:
-    """Drop stopword tokens so names and search terms keep only meaningful words.
+) -> tuple[list[str], list[str]]:
+    """Separate stopword tokens from the others, so callers can report what was dropped.
 
     Match `stopwords` ignoring case. Match `protected_words` with case, so an abbreviation such as
     "IT" survives while the word "it" is removed.
@@ -132,9 +146,32 @@ def strip_stopwords(
         protected_words (frozenset[str], optional): Exact tokens to keep even when they are stopwords. Defaults to an empty set.
 
     Returns:
+        tuple[list[str], list[str]]: The tokens that are not stopwords and the stopwords removed,
+            each in original order.
+    """
+    kept: list[str] = []
+    removed: list[str] = []
+    for token in tokens:
+        if token in protected_words or token.lower() not in stopwords:
+            kept.append(token)
+        else:
+            removed.append(token)
+    return kept, removed
+
+
+def strip_stopwords(tokens: list[str], *, stopwords: frozenset[str]) -> list[str]:
+    """Drop stopword tokens so names and search terms keep only meaningful words.
+
+    Match `stopwords` ignoring case.
+
+    Args:
+        tokens (list[str]): Tokens to filter.
+        stopwords (frozenset[str]): Lowercase words to remove.
+
+    Returns:
         list[str]: The tokens that are not stopwords. Empty when every token is a stopword.
     """
-    return [token for token in tokens if token in protected_words or token.lower() not in stopwords]
+    return split_stopwords(tokens, stopwords=stopwords)[0]
 
 
 def _title_word(word: str) -> str:
@@ -215,3 +252,52 @@ def guess_separator(stem: str) -> Separator:
     """
     most_common: str = max(SEPARATOR_CHARACTERS, key=stem.count)
     return Separator(most_common) if stem.count(most_common) else Separator.UNDERSCORE
+
+
+def _starts_word(text: str, index: int) -> bool:
+    """Report whether a word ends right before `index`, so a cut there keeps whole words.
+
+    Args:
+        text (str): The text to inspect.
+        index (int): A position in `text`, greater than 0 and less than its length.
+
+    Returns:
+        bool: True when `text[index]` is a separator or the capital that starts a camelCase word.
+    """
+    character: str = text[index]
+    return character in SEPARATOR_CHARACTERS or (character.isupper() and text[index - 1].islower())
+
+
+def byte_length(text: str) -> int:
+    """Return how many bytes a name takes on disk, also when some are not valid UTF-8."""
+    return len(text.encode("utf-8", errors="surrogateescape"))
+
+
+def truncate_to_bytes(text: str, *, max_bytes: int) -> str:
+    """Shorten `text` to at most `max_bytes` of UTF-8, ending on a whole word when possible.
+
+    Words end at any separator character or at a camelCase capital, so names joined without a
+    separator, and `--date-only` names that mix separators, also keep whole words.
+
+    Args:
+        text (str): The text to shorten.
+        max_bytes (int): The largest allowed UTF-8 length.
+
+    Returns:
+        str: `text` unchanged when it fits, else its longest prefix that fits, cut back to the last
+            whole word and stripped of trailing separators.
+    """
+    if byte_length(text) <= max_bytes:
+        return text
+
+    # Whole characters keep the cut on a character boundary, and keep bytes that are not valid
+    # UTF-8 in the name
+    sizes = accumulate(byte_length(character) for character in text)
+    truncated: str = text[: sum(1 for _ in takewhile(lambda size: size <= max_bytes, sizes))]
+    word_end: int | None = next(
+        (index for index in range(len(truncated), 0, -1) if _starts_word(text=text, index=index)),
+        None,
+    )
+    if word_end is not None:
+        truncated = text[:word_end]
+    return truncated.rstrip("".join(SEPARATOR_CHARACTERS))

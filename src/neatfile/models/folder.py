@@ -13,6 +13,7 @@ from neatfile.utils.strings import (
     strip_stopwords,
     tokenize_string,
 )
+from neatfile.utils.text import display_text
 
 
 class Folder:
@@ -52,6 +53,15 @@ class Folder:
         """
         return (self.path / NEATFILE_IGNORE_NAME).exists()
 
+    @functools.cached_property
+    def resolved_path(self) -> Path:
+        """Return the folder's path with every link resolved, worked out once for many files.
+
+        Returns:
+            Path: The resolved path.
+        """
+        return self.path.resolve()
+
     def __str__(self) -> str:  # pragma: no cover
         """Return string representation of the folder.
 
@@ -86,6 +96,36 @@ class Folder:
         return match.group(0).strip("- _") if match else None
 
     @functools.cached_property
+    def extra_words(self) -> tuple[str, ...]:
+        """List the words of the folder's `.neatfile` file, so a person can see what else matches it.
+
+        Blank lines and lines that start with `#` are left out, and a word that repeats, in any
+        letter case, appears once at its first place.
+
+        Returns:
+            tuple[str, ...]: The words as written, in file order. Empty when the file is missing
+                or cannot be read.
+        """
+        neatfile_path: Path = self.path / NEATFILE_NAME
+        try:
+            lines = neatfile_path.read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            return ()
+        except (OSError, UnicodeDecodeError) as error:
+            pp.warning(
+                display_text(
+                    f"Ignoring {neatfile_path}: expected a readable UTF-8 text file ({error})"
+                )
+            )
+            return ()
+        words: dict[str, str] = {}
+        for line in lines:
+            word = line.strip()
+            if word and not word.startswith("#"):
+                words.setdefault(word.lower(), word)
+        return tuple(words.values())
+
+    @functools.cached_property
     def terms(self) -> set[str]:
         """Extract searchable terms from the folder name and .neatfile configuration.
 
@@ -102,15 +142,6 @@ class Folder:
             # Keep original tokens if stripping stopwords would remove everything
             terms = filtered_tokens or terms
 
-        neatfile_path: Path = self.path / NEATFILE_NAME
-        neatfile_lines: list[str]
-        try:
-            neatfile_lines = neatfile_path.read_text(encoding="utf-8").splitlines()
-        except FileNotFoundError:
-            neatfile_lines = []
-        except (OSError, UnicodeDecodeError) as error:
-            pp.warning(f"Ignoring {neatfile_path}: expected a readable UTF-8 text file ({error})")
-            neatfile_lines = []
-        terms.extend(line for line in neatfile_lines if not line.strip().startswith("#"))
+        terms.extend(self.extra_words)
 
         return {stripped for x in terms if (stripped := x.lower().strip())}

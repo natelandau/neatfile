@@ -4,7 +4,12 @@ from pathlib import Path
 
 import pytest
 
-from neatfile.config import PROJECT_NOT_FOUND_MESSAGE, ConfigError, ProjectConfig, load_config
+from neatfile.config import (
+    PROJECT_NOT_FOUND_MESSAGE,
+    ConfigError,
+    InvalidSetting,
+    ProjectConfig,
+)
 from neatfile.constants import (
     DEFAULT_CONFIG_PATH,
     DateFallback,
@@ -12,6 +17,7 @@ from neatfile.constants import (
     Separator,
     TransformCase,
 )
+from tests.conftest import load_config
 
 
 def test_defaults_match_default_config_file() -> None:
@@ -192,49 +198,58 @@ def test_project_section_builds_project_config(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("toml", "environ", "expected_substrings"),
+    ("toml", "environ", "key", "value"),
     [
+        pytest.param('ignore_dotfiles = "false"', {}, "ignore_dotfiles", "false", id="file bool"),
+        pytest.param('stopwords = "draft"', {}, "stopwords", "draft", id="file list"),
+        pytest.param("", {"NEATFILE_STOPWORDS": "draft"}, "stopwords", "draft", id="env list"),
+        pytest.param("", {"NEATFILE_SEPARATOR": "bogus"}, "separator", "bogus", id="env enum"),
+        pytest.param("", {"NEATFILE_SEPARATOR": ""}, "separator", "", id="env empty enum"),
+        pytest.param("ignore_file_regex = '['", {}, "ignore_file_regex", "[", id="regex"),
+        pytest.param('tz = "Mars/Olympus"', {}, "tz", "Mars/Olympus", id="time zone"),
         pytest.param(
-            'ignore_dotfiles = "false"', {}, ["ignore_dotfiles", "'false'", "bool"], id="file bool"
+            '[projects.work]\npath = "x"\ntz = 3', {}, "projects.work.tz", 3, id="project"
         ),
-        pytest.param('stopwords = "draft"', {}, ["stopwords", "'draft'", "list"], id="file list"),
         pytest.param(
+            '[projects."my work"]\npath = ""',
+            {},
+            'projects."my work".path',
             "",
-            {"NEATFILE_STOPWORDS": "draft"},
-            ["stopwords", "NEATFILE_STOPWORDS", "'draft'", "list"],
-            id="env list",
+            id="quoted project",
         ),
-        pytest.param(
-            "",
-            {"NEATFILE_SEPARATOR": "bogus"},
-            ["separator", "NEATFILE_SEPARATOR", "bogus", "dash"],
-            id="env enum",
-        ),
-        pytest.param(
-            "",
-            {"NEATFILE_SEPARATOR": ""},
-            ["separator", "NEATFILE_SEPARATOR", "''", "dash"],
-            id="env empty enum",
-        ),
-        pytest.param("ignore_file_regex = '['", {}, ["ignore_file_regex", "'['"], id="regex"),
-        pytest.param('tz = "Mars/Olympus"', {}, ["tz", "Mars/Olympus"], id="time zone"),
     ],
 )
 def test_invalid_value_error_names_key_source_and_value(
-    tmp_path: Path, toml: str, environ: dict[str, str], expected_substrings: list[str]
+    tmp_path: Path, toml: str, environ: dict[str, str], key: str, value: object
 ) -> None:
     """Verify an invalid value raises a ConfigError naming the key, source, and value."""
     user_file = tmp_path / "user.toml"
     user_file.write_text(toml)
+    project_name = "my work" if "my work" in toml else "work" if "projects" in toml else None
 
     with pytest.raises(ConfigError) as exc_info:
-        load_config(config_paths=(DEFAULT_CONFIG_PATH, user_file), environ=environ)
+        load_config(
+            config_paths=(DEFAULT_CONFIG_PATH, user_file),
+            environ=environ,
+            project_name=project_name,
+        )
 
-    message = str(exc_info.value)
-    for substring in expected_substrings:
-        assert substring in message
-    if toml:
-        assert str(user_file) in message
+    (invalid,) = exc_info.value.errors
+    assert isinstance(invalid, InvalidSetting)
+    assert (invalid.key, invalid.value) == (key, value)
+    assert invalid.source == (next(iter(environ), None) or str(user_file))
+
+
+def test_keys_that_resemble_no_setting_are_allowed(tmp_path: Path) -> None:
+    """Verify a file may hold keys neatfile does not read, such as a project's name."""
+    user_file = tmp_path / "user.toml"
+    user_file.write_text('zzz = 1\n[projects.work]\nname = "work"\npath = "x"\nzzz = 1\n')
+
+    config = load_config(
+        config_paths=(DEFAULT_CONFIG_PATH, user_file), environ={}, project_name="work"
+    )
+
+    assert config.project is not None
 
 
 def test_invalid_values_are_all_reported(tmp_path: Path) -> None:

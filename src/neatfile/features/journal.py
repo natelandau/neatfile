@@ -6,9 +6,11 @@ import os
 import secrets
 import tempfile
 from collections.abc import Generator, Sequence
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime
+from functools import cached_property
+from itertools import accumulate
 from pathlib import Path
 from types import TracebackType
 from typing import IO, Self
@@ -138,6 +140,33 @@ def _nullable_path(data: dict[str, object], key: str) -> Path | None:
     return None if data.get(key) is None else _required_path(data=data, key=key)
 
 
+def _nullable_text(data: dict[str, object], key: str) -> str | None:
+    """Return a journal field that is missing, null, or a non-empty string."""
+    return None if data.get(key) is None else _required_text(data=data, key=key)
+
+
+def _optional_timestamp(data: dict[str, object], key: str) -> datetime | None:
+    """Return a journal field that is missing, null, or a time with a UTC offset.
+
+    Raises:
+        ValueError: If the field is present and not such a time.
+    """
+    return None if data.get(key) is None else _required_timestamp(data=data, key=key)
+
+
+def _optional_flag(data: dict[str, object], key: str) -> bool:
+    """Return a journal field that is missing, null, or a boolean.
+
+    Raises:
+        ValueError: If the field has another type.
+    """
+    value = data.get(key)
+    if value is not None and not isinstance(value, bool):
+        msg = f"Journal field {key!r} must be true or false, got {value!r}"
+        raise ValueError(msg)
+    return bool(value)
+
+
 def _required_timestamp(data: dict[str, object], key: str) -> datetime:
     """Return a journal field that must be an ISO 8601 timestamp with a UTC offset.
 
@@ -158,13 +187,47 @@ def _required_timestamp(data: dict[str, object], key: str) -> datetime:
 
 @dataclass(frozen=True)
 class JournalEntry:
-    """One committed file operation, enough to reverse it later."""
+    """One committed file operation, enough to reverse it later.
+
+    When a person keeps a later change, an older entry no longer finds its file where the run moved
+    it. The last five fields then say what happened to the file.
+
+    `left_at` and `arrived_at` are positions in the order of moves, not clock times. Each is the
+    `committed_at` of another entry, often one that undo removed since, and says after which moves
+    the file left one path and came to the other.
+
+    Attributes:
+        run_id: Groups the entries of one run.
+        committed_at: When the file moved.
+        source: Where the file was, which is where undo returns it to.
+        destination: Where the file is, once every later entry is undone.
+        backup: Where the file that the move replaced is, if it was backed up.
+        command: The command of the run, if recorded.
+        landed: Where the run moved the file, when that is no longer `destination`.
+        left_at: Position in the order of moves at which the file left `landed`.
+        arrived_at: Position in the order of moves at which the file came to `destination`.
+        is_lost: Whether undo did not find the file, so nothing at `destination` is taken for it. A
+            file that a kept change overwrote without a backup counts too.
+        source_reused: Whether undo left another file at `source`, so a file there is not taken for
+            this one.
+    """
 
     run_id: str
     committed_at: datetime
     source: Path
     destination: Path
     backup: Path | None
+    command: str | None = None
+    landed: Path | None = None
+    left_at: datetime | None = None
+    arrived_at: datetime | None = None
+    is_lost: bool = False
+    source_reused: bool = False
+
+    @property
+    def landing(self) -> Path:
+        """Return where the run moved the file, which is where a replaced file returns to."""
+        return self.landed or self.destination
 
     def to_json_line(self) -> str:
         """Serialize the entry so it can be appended to the journal.
@@ -172,15 +235,30 @@ class JournalEntry:
         Returns:
             str: One JSON object with no trailing newline.
         """
-        return json.dumps(
-            {
-                "run": self.run_id,
-                "time": self.committed_at.isoformat(),
-                "from": str(self.source),
-                "to": str(self.destination),
-                "backup": None if self.backup is None else str(self.backup),
-            }
-        )
+        return self._json_line
+
+    @cached_property
+    def _json_line(self) -> str:
+        """Hold the serialized entry, because undo can write the lines of a large journal often."""
+        data: dict[str, str | bool | None] = {
+            "run": self.run_id,
+            "time": self.committed_at.isoformat(),
+            "from": str(self.source),
+            "to": str(self.destination),
+            "backup": None if self.backup is None else str(self.backup),
+            "command": self.command,
+        }
+        if self.landed is not None:
+            data["landed"] = str(self.landed)
+        if self.left_at is not None:
+            data["left"] = self.left_at.isoformat()
+        if self.arrived_at is not None:
+            data["arrived"] = self.arrived_at.isoformat()
+        if self.is_lost:
+            data["lost"] = True
+        if self.source_reused:
+            data["reused"] = True
+        return json.dumps(data)
 
     @classmethod
     def from_json_line(cls, line: str) -> "JournalEntry":
@@ -212,6 +290,12 @@ class JournalEntry:
             source=_required_path(data=data, key="from"),
             destination=_required_path(data=data, key="to"),
             backup=_nullable_path(data=data, key="backup"),
+            command=_nullable_text(data=data, key="command"),
+            landed=_nullable_path(data=data, key="landed"),
+            left_at=_optional_timestamp(data=data, key="left"),
+            arrived_at=_optional_timestamp(data=data, key="arrived"),
+            is_lost=_optional_flag(data=data, key="lost"),
+            source_reused=_optional_flag(data=data, key="reused"),
         )
 
 
@@ -223,7 +307,7 @@ class JournalContents:
     damaged_line_numbers: tuple[int, ...]
 
 
-def read_journal(path: Path) -> JournalContents:
+def read_journal(path: Path, *, skip_unfinished_last_line: bool = False) -> JournalContents:
     """Load the journal so callers can undo or trim it, tolerating damaged lines.
 
     A missing file and an empty file both give empty contents. Blank lines are skipped. Bytes that
@@ -231,6 +315,8 @@ def read_journal(path: Path) -> JournalContents:
 
     Args:
         path: Journal file.
+        skip_unfinished_last_line: Leave out a last line that has no line break, as a reader that
+            holds no lock may meet a line that another process is still writing.
 
     Returns:
         JournalContents: Parsed entries and the numbers of lines that could not be parsed.
@@ -245,6 +331,8 @@ def read_journal(path: Path) -> JournalContents:
     except OSError as error:
         raise JournalReadError(path=path, error=error) from error
 
+    if skip_unfinished_last_line:
+        text = text[: text.rfind("\n") + 1]
     entries: list[JournalEntry] = []
     damaged: list[int] = []
     for line_number, line in enumerate(text.splitlines(), start=1):
@@ -262,27 +350,86 @@ def read_journal(path: Path) -> JournalContents:
     return JournalContents(entries=tuple(entries), damaged_line_numbers=tuple(damaged))
 
 
-def write_journal(path: Path, entries: Sequence[JournalEntry]) -> None:
-    """Replace the journal atomically so a crash never leaves a half-written file.
+@dataclass(frozen=True)
+class WrittenJournal:
+    """What `write_journal` left on disk, so the next write can cut lines off instead of writing all.
+
+    Attributes:
+        entries: The entry of each line.
+        line_ends: The size of the file up to the end of each line, in bytes.
+    """
+
+    entries: tuple[JournalEntry, ...]
+    line_ends: tuple[int, ...]
+
+    def first(self, count: int) -> "WrittenJournal":
+        """Return what is left when only the first lines stay."""
+        return WrittenJournal(entries=self.entries[:count], line_ends=self.line_ends[:count])
+
+    @property
+    def size(self) -> int:
+        """Return the size of the file in bytes."""
+        return self.line_ends[-1] if self.line_ends else 0
+
+
+def _cut_last_lines(path: Path, *, written: WrittenJournal, kept: WrittenJournal) -> bool:
+    """Shorten the journal in one step to its first lines, if it is still as it was written.
+
+    Args:
+        path: Journal file.
+        written: What the last write left on disk.
+        kept: The first part of it.
+
+    Returns:
+        bool: False when nothing changed, so the caller has to write a new file.
+    """
+    try:
+        with path.open("r+b") as journal_file:
+            if journal_file.seek(0, os.SEEK_END) != written.size:
+                return False
+            journal_file.truncate(kept.size)
+            # The lines are gone already, so this must not count as a failed write. Without it a
+            # power loss can bring them back, and undo then finds their files back in place.
+            with suppress(OSError):
+                os.fsync(journal_file.fileno())
+    except OSError:
+        return False
+    return True
+
+
+def write_journal(
+    path: Path, entries: Sequence[JournalEntry], *, previous: WrittenJournal | None = None
+) -> WrittenJournal:
+    """Replace the journal in one step so a crash never leaves a half-written file.
 
     Write a temporary file in the journal's folder, then rename it over the journal. An empty
-    `entries` writes an empty file; it does not delete the journal.
+    `entries` writes an empty file; it does not delete the journal. When only the last lines of the
+    previous write go, the file is shortened instead, which takes no longer for a large journal.
 
     Args:
         path: Journal file.
         entries: Entries to keep, in order.
+        previous: What the last call returned, if the caller has held the journal lock since.
+
+    Returns:
+        WrittenJournal: What is on disk now, for the next call.
 
     Raises:
         JournalWriteError: If the folder or file cannot be written.
     """
+    kept_entries = tuple(entries)
+    if previous is not None and len(kept_entries) < len(previous.entries):
+        kept = previous.first(len(kept_entries))
+        if kept.entries == kept_entries and _cut_last_lines(path, written=previous, kept=kept):
+            return kept
+
+    lines = [f"{entry.to_json_line()}\n".encode() for entry in kept_entries]
     temp_name: str | None = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=path.parent, delete=False
-        ) as temp_file:
+        with tempfile.NamedTemporaryFile(mode="wb", dir=path.parent, delete=False) as temp_file:
             temp_name = temp_file.name
-            temp_file.writelines(f"{entry.to_json_line()}\n" for entry in entries)
+            temp_file.writelines(lines)
             temp_file.flush()
             os.fsync(temp_file.fileno())
         Path(temp_name).replace(path)
@@ -298,14 +445,18 @@ def write_journal(path: Path, entries: Sequence[JournalEntry]) -> None:
                     f"Orphaned temporary file {temp_name} could not be removed: {cleanup_error}"
                 )
         raise journal_error from error
+    return WrittenJournal(
+        entries=kept_entries, line_ends=tuple(accumulate(len(line) for line in lines))
+    )
 
 
 class RunRecorder:
     """Append the entries of one run to the journal, durably, one file at a time."""
 
-    def __init__(self, *, path: Path, run_id: str) -> None:
+    def __init__(self, *, path: Path, run_id: str, command: str) -> None:
         self._path = path
         self._run_id = run_id
+        self._command = command
         self._file: IO[str] | None = None
         self._lock: ExitStack | None = None
 
@@ -370,6 +521,7 @@ class RunRecorder:
             source=source,
             destination=destination,
             backup=backup,
+            command=self._command,
         )
         try:
             assert self._file is not None  # noqa: S101
@@ -453,12 +605,59 @@ def trim_journal(path: Path, *, max_runs: int) -> tuple[int, ...]:
 
     with journal_lock(path):
         contents = read_journal(path)
-        last_seen: dict[str, int] = {}
-        for position, entry in enumerate(contents.entries):
-            last_seen[entry.run_id] = position
-        kept_runs = set(sorted(last_seen, key=lambda run: last_seen[run])[-max_runs:])
+        kept_runs = {run.run_id for run in list_runs(contents.entries)[:max_runs]}
         kept = [entry for entry in contents.entries if entry.run_id in kept_runs]
 
         if len(kept) != len(contents.entries) or contents.damaged_line_numbers:
             write_journal(path=path, entries=kept)
     return contents.damaged_line_numbers
+
+
+@dataclass(frozen=True)
+class RunSummary:
+    """One run in the journal, as much as a person needs to recognize it.
+
+    Attributes:
+        run_id: Groups the entries of the run.
+        started_at: When the run moved its first file.
+        command: The command of the run, or None when its journal lines do not say.
+        file_count: How many journal entries the run holds, one for each file it moved.
+        folders: The folders the files came from, in order of first appearance, each once.
+    """
+
+    run_id: str
+    started_at: datetime
+    command: str | None
+    file_count: int
+    folders: tuple[Path, ...]
+
+
+def list_runs(entries: Sequence[JournalEntry]) -> tuple[RunSummary, ...]:
+    """Summarize each run in the journal so a person can pick out the one undo reverts.
+
+    Runs rank by their last appearance in the file, as in `newest_run` and `trim_journal`.
+
+    Args:
+        entries: Journal entries in file order.
+
+    Returns:
+        tuple[RunSummary, ...]: One summary per run, newest first.
+    """
+    by_run: dict[str, list[JournalEntry]] = {}
+    for entry in entries:
+        # Moving the key last keeps the dict ordered by each run's last appearance
+        run = by_run.pop(entry.run_id, [])
+        run.append(entry)
+        by_run[entry.run_id] = run
+
+    summaries = [
+        RunSummary(
+            run_id=run_id,
+            started_at=min(entry.committed_at for entry in run),
+            command=next((entry.command for entry in run if entry.command), None),
+            file_count=len(run),
+            folders=tuple(dict.fromkeys(entry.source.parent for entry in run)),
+        )
+        for run_id, run in by_run.items()
+    ]
+    return tuple(reversed(summaries))

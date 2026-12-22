@@ -10,7 +10,8 @@ from pypdf.errors import DependencyError
 from pytest_mock import MockerFixture
 
 from neatfile.constants import DateFallback
-from neatfile.features.file_dates import filesystem_date, read_metadata_date
+from neatfile.features.file_dates import fallback_file_date
+from neatfile.models import DateSource
 from tests.metadata_files import (
     heic_with_open_ended_box,
     jpeg_with_exif,
@@ -46,7 +47,7 @@ TZ = ZoneInfo("America/New_York")
         ),
     ],
 )
-def test_filesystem_date(
+def test_fallback_file_date_reads_timestamp(
     tmp_path: Path,
     mocker: MockerFixture,
     stat_values: dict[str, float],
@@ -56,9 +57,9 @@ def test_filesystem_date(
     """Verify each fallback reads the matching file timestamp."""
     mocker.patch.object(Path, "stat", return_value=SimpleNamespace(**stat_values))
 
-    assert filesystem_date(
+    assert fallback_file_date(
         tmp_path / "file.txt", fallback=fallback, tz=UTC
-    ) == datetime.fromtimestamp(expected_timestamp, tz=UTC)
+    ).value == datetime.fromtimestamp(expected_timestamp, tz=UTC)
 
 
 @pytest.mark.parametrize(
@@ -114,14 +115,14 @@ def test_filesystem_date(
         ),
     ],
 )
-def test_read_metadata_date_finds_date(
+def test_fallback_file_date_reads_metadata_date(
     tmp_path: Path, filename: str, contents: bytes, expected: datetime
 ) -> None:
     """Verify the creation date stored in each supported file type is read in the configured zone."""
     path = tmp_path / filename
     path.write_bytes(contents)
 
-    assert read_metadata_date(path, tz=TZ) == expected
+    assert fallback_file_date(path, fallback=DateFallback.MODIFIED, tz=TZ).value == expected
 
 
 @pytest.mark.parametrize(
@@ -166,18 +167,18 @@ def test_read_metadata_date_finds_date(
         ),
     ],
 )
-def test_read_metadata_date_without_date(
+def test_fallback_file_date_without_date(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], filename: str, contents: bytes
 ) -> None:
     """Verify a missing or unreadable metadata date gives None without printing library warnings."""
     path = tmp_path / filename
     path.write_bytes(contents)
 
-    assert read_metadata_date(path, tz=TZ) is None
+    assert fallback_file_date(path, fallback=DateFallback.MODIFIED, tz=TZ).source.is_timestamp
     assert capsys.readouterr().err == ""
 
 
-def test_read_metadata_date_pdf_needing_missing_decryption_library(
+def test_fallback_file_date_pdf_needing_missing_decryption_library(
     tmp_path: Path, mocker: MockerFixture
 ) -> None:
     """Verify an AES-encrypted PDF, which pypdf cannot open without `cryptography`, gives None."""
@@ -188,4 +189,87 @@ def test_read_metadata_date_pdf_needing_missing_decryption_library(
         side_effect=DependencyError("cryptography>=3.1 is required for AES algorithm"),
     )
 
-    assert read_metadata_date(path, tz=TZ) is None
+    assert fallback_file_date(path, fallback=DateFallback.MODIFIED, tz=TZ).source.is_timestamp
+
+
+@pytest.mark.parametrize(
+    ("filename", "contents", "fallback", "stat_values", "expected_source"),
+    [
+        pytest.param(
+            "a.jpg",
+            jpeg_with_exif("2023:09:04 12:34:56"),
+            DateFallback.CREATED,
+            {},
+            DateSource.PHOTO,
+            id="photo",
+        ),
+        pytest.param(
+            "a.pdf",
+            pdf_with_creation_date("D:20230904123456+02'00'"),
+            DateFallback.CREATED,
+            {},
+            DateSource.PDF,
+            id="pdf",
+        ),
+        pytest.param(
+            "a.docx",
+            office_with_created("2023-09-04T12:34:56Z"),
+            DateFallback.CREATED,
+            {},
+            DateSource.DOCUMENT,
+            id="office",
+        ),
+        pytest.param(
+            "a.txt",
+            b"x",
+            DateFallback.CREATED,
+            {"st_birthtime": 100.0, "st_mtime": 200.0},
+            DateSource.CREATED,
+            id="created",
+        ),
+        pytest.param(
+            "a.txt",
+            b"x",
+            DateFallback.CREATED,
+            {"st_mtime": 200.0},
+            DateSource.MODIFIED,
+            id="created-without-birth-time",
+        ),
+        pytest.param(
+            "a.txt",
+            b"x",
+            DateFallback.MODIFIED,
+            {"st_birthtime": 100.0, "st_mtime": 200.0},
+            DateSource.MODIFIED,
+            id="modified",
+        ),
+        pytest.param(
+            "a.jpg",
+            b"not a photo",
+            DateFallback.MODIFIED,
+            {"st_mtime": 200.0},
+            DateSource.MODIFIED,
+            id="photo-without-date",
+        ),
+    ],
+)
+def test_fallback_file_date_source(
+    tmp_path: Path,
+    mocker: MockerFixture,
+    filename: str,
+    contents: bytes,
+    fallback: DateFallback,
+    stat_values: dict[str, float],
+    expected_source: DateSource,
+) -> None:
+    """Verify the date records whether a metadata reader or a file timestamp supplied it."""
+    path = tmp_path / filename
+    path.write_bytes(contents)
+    if stat_values:
+        mocker.patch.object(Path, "stat", return_value=SimpleNamespace(**stat_values))
+
+    found = fallback_file_date(path, fallback=fallback, tz=TZ)
+
+    assert found.source == expected_source
+    if expected_source.is_timestamp:
+        assert found.value.timestamp() in {100.0, 200.0}

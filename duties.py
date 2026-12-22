@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import random
 import re
+import shlex
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -14,13 +15,26 @@ from duty import duty, tools
 if TYPE_CHECKING:
     from duty.context import Context
 
-PY_SRC_PATHS = (Path(_) for _ in ("src/", "tests/", "duties.py", "scripts/") if Path(_).exists())
+PY_SRC_PATHS = (
+    Path(_) for _ in ("src/", "tests/", "conftest.py", "duties.py", "scripts/") if Path(_).exists()
+)
 PY_SRC_LIST = tuple(str(_) for _ in PY_SRC_PATHS)
 CI = os.environ.get("CI", "").lower() in {"1", "true", "yes"}
 
 # Every tracked file the test suite reads; a change anywhere else leaves a passing test gate cached
-TEST_GATE_PATHS = ("src/", "tests/", "duties.py", "pyproject.toml", "uv.lock")
+TEST_GATE_PATHS = (
+    "src/",
+    "tests/",
+    "scripts/",
+    "conftest.py",
+    "duties.py",
+    "pyproject.toml",
+    "uv.lock",
+)
 TEST_REPORT_PATH = ".cache/pytest.xml"
+
+# Prefix for a command that must not write to the developer's real files
+RUN_PROTECTED = (sys.executable, str(Path("scripts/run_protected.py").absolute()))
 
 
 NOUNS = [
@@ -240,7 +254,9 @@ def update(ctx: Context) -> None:
 @duty
 def test(ctx: Context, *cli_args: str) -> None:
     """Test package and generate coverage reports."""
+    # Inside gate-cache, which needs the real home for its settings, stats, and git's ignore rules
     pytest_command: list[str] = [
+        *RUN_PROTECTED,
         "pytest",
         "tests",
         "src",
@@ -267,6 +283,23 @@ def test(ctx: Context, *cli_args: str) -> None:
         )
     )
     ctx.run(command, title=pyprefix("Running tests"), capture=CI)
+
+
+@duty
+def sandbox(ctx: Context, *, args: str) -> None:
+    """Run neatfile in .development/ with no access to real files: `duty sandbox args="clean files"`."""
+    # We import these here to avoid importing code before pytest-cov is initialized
+    from neatfile.constants import DEV_CONFIG_PATH, DEV_DIR  # noqa: PLC0415
+
+    if not DEV_CONFIG_PATH.is_file():
+        sys.exit(f"{DEV_CONFIG_PATH} does not exist. Run `duty dev-setup` first.")
+
+    # The copy of neatfile beside this Python, never one installed elsewhere on PATH
+    neatfile = str(Path(sys.executable).with_name("neatfile"))
+    command = [*RUN_PROTECTED, neatfile, *shlex.split(args)]
+    with ctx.cd(str(DEV_DIR)):
+        # Replaces duty, so the review screen gets the terminal and neatfile gets every signal
+        os.execv(command[0], command)  # noqa: S606
 
 
 @duty()

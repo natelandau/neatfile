@@ -109,6 +109,8 @@ repos:
           (?x)^(
           src/|
           tests/|
+          scripts/|
+          conftest\.py|
           duties\.py|
           uv\.lock|
           pyproject\.toml

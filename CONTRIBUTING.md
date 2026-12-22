@@ -36,22 +36,47 @@ Run checks with `duty`, not with `pytest`, `ruff`, `ty`, `typos`, or `prek` dire
 
 ## Manual Testing Environment
 
-Use a sandbox to try the CLI without changes to your real files. Run `duty dev-setup` to create a `.development/` directory in the repository root. Git ignores this directory. It contains:
+Use `duty sandbox` to try the CLI without changes to your real files. First, run `duty dev-setup` to create a `.development/` directory in the repository root. If the directory exists, the command replaces it. Git ignores this directory. It contains:
 
 -   `dev-config.toml` - Test configuration file. The CLI loads it automatically when you run neatfile from this repository.
 -   `projects/` - Example project directories, `project1` and `project2`
 -   `files/` - Example files for testing
+-   `state/` - The undo journal of your sandbox runs, which neatfile creates on the first run that changes a file
 
-Try the CLI against the sandbox files. The `--dry-run` flag shows the changes without moving or renaming files:
+Then put the neatfile arguments in one quoted `args` value. The command runs in `.development/`, so paths start there:
 
 ```bash
-neatfile clean --dry-run .development/files/*.txt
-neatfile process --project project1 .development/files/*.txt
+# Show the planned changes and change nothing
+duty sandbox args="clean --dry-run --case=upper files"
+
+# Open the review screen
+duty sandbox args="process --project=project1 files"
+
+# Put the files back
+duty sandbox args="undo"
 ```
 
-The `process` command asks you to select a folder, so you must run it in an interactive terminal.
+`process` and `undo` open a screen that lists each file. No file changes until you press Enter, and `q` closes the screen without changes. The screen needs an interactive terminal.
+
+> **CAUTION:** Do not write `duty sandbox -- clean files`. Duty reads `clean` as the name of its own task, and prints an error.
 
 To delete the sandbox, run `duty dev-clean`.
+
+### What is protected
+
+`duty test` and `duty sandbox` give the command an empty temporary home folder. They also remove the `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, and `XDG_STATE_HOME` variables. The command cannot find your settings or your undo journal through them.
+
+-   **macOS:** The system also blocks each write outside the repository, the temporary folders, and `/dev`. A command that tries to change another file gets an error.
+-   **Linux:** The temporary home folder is the only protection. A command that gets the full path of a real file can change that file.
+
+On macOS, the command does not run in these cases, and the error names the file or folder:
+
+-   macOS cannot start this protection, for example in another sandbox, and one of these is writable: your home folder, `Desktop`, `Documents`, `Downloads`, a folder where neatfile keeps your own files, or your neatfile settings file. A link counts as the file or folder that it points to. A folder that the protection cannot examine also counts as writable.
+-   A temporary folder is or contains one of these folders. Change `TMPDIR` or the XDG variable so that they select different folders.
+
+The folders where neatfile keeps your files include the ones that `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, and `XDG_STATE_HOME` select. A folder inside the repository does not count.
+
+When the protections are off, each `pytest` run in the repository stops before the first test.
 
 ## Development Guidelines
 

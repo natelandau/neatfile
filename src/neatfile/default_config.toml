@@ -1,19 +1,20 @@
 
 # Global settings
-# These can be overridden on a per project basis in the [projects] section.
+# A [projects.NAME] section can override each one except undo_history_runs.
 # Detailed information is in the readme: https://github.com/natelandau/neatfile/
 
 # How to interpret ambiguous date formats such as 03-04-12.
 # Defaults to US format with month first.
-# options "day", "month", "year"
+# Options: "day", "month", "year"
 date_first = "month"
 
-# date format
-# If specified, the date will be added to the filename following this format. For example: %Y-%m-%d
+# Format of the date that `clean` and `process` add to the filename. For example: %Y-%m-%d
+# If this is empty, they add no date, and they remove a date that the filename has.
 # See Python datetime docs for format codes:
 # https://docs.python.org/3/library/datetime.html#strftime-and-strptime-format-codes
-# A date that names only a month, week, quarter, half year, or year keeps a short
-# form, such as 2025-03 or 2024-Q3, instead of this format.
+# A date that names only a month, week, quarter, or half year keeps a short form,
+# such as 2025-03 or 2024-Q3, instead of this format. A year alone, such as 2024,
+# is not read as a date.
 date_format = ""
 
 # Date to use when neither the filename nor the file's metadata holds one.
@@ -21,39 +22,42 @@ date_format = ""
 # Options: "created", "modified"
 date_fallback = "created"
 
-# Ignores dotfiles (files that start with a period) when cleaning a directory.
+# Ignore files and subfolders with a name that starts with a period, also a file that
+# you name on the command line.
 # true or false
 ignore_dotfiles = true
 
-# File names matching this regex will be ignored
-# Note: The single quotes are required.
+# Ignore each file and subfolder with a name that this regular expression matches,
+# anywhere in the name. neatfile does not look inside an ignored subfolder.
+# Use single quotes, so that TOML keeps each backslash.
 ignore_file_regex = ''
 
-# List of file names to ignore.
-# Useful if there are consistently recurring files that you don't want to clean.
+# Names of files and subfolders to ignore. Each entry must be the full name.
+# neatfile does not look inside an ignored subfolder.
 ignored_files = []
 
 # Where to insert the date.
-# "before" or "after"
+# Options: "before", "after"
 insert_location = "before"
 
 # Force the casing of certain words.
 # Useful for acronyms or proper nouns such as 'iMac', 'CEO', or 'John'
 match_case_list = []
 
-# Overwrite existing files. true or false.
-# If false, a backup of the original file will be created before a new file is written.
+# What to do with an existing file that a renamed or moved file replaces.
+# If false, neatfile keeps a backup of it. If true, it is lost.
+# true or false
 overwrite_existing = false
 
 # Separator to use between words.
-# Options: "ignore", "underscore", "space", "dash".
-# "ignore" does it's best to keep the original separator.
+# Options: "ignore", "underscore", "space", "dash", "period", "none"
+# "ignore" uses the separator that the filename has most often, or an underscore if it has none.
 separator = "ignore"
 
 # Read runs of 4 to 7 digits with no separators, such as 120524 or 9819, as dates.
 # Off by default because such runs are usually invoice numbers, counts, or IDs.
-# Runs of 8 digits, such as 20240512, are always read as dates, as are runs that
-# date_format writes, such as 051224 from %m%d%y.
+# Runs of 8 digits that form a date, such as 20240512, are always read as dates.
+# If date_format writes a run of 4 to 7 digits, such as 051224 from %m%d%y, this is always on.
 # true or false
 short_digit_dates = false
 
@@ -71,7 +75,8 @@ stopwords = []
 strip_stopwords = true
 
 # Transform the case of the filename.
-# Options: "ignore", "lower", "upper", "title", "sentence"
+# Options: "ignore", "lower", "upper", "title", "sentence", "camelcase"
+# "camelcase" joins the words without a separator.
 transform_case = "ignore"
 
 # Time zone for the dates that neatfile reads from filenames, file metadata, and file dates.
@@ -80,8 +85,10 @@ transform_case = "ignore"
 
 # Number of recent runs that `undo` can reverse. Each run that renames or
 # moves files counts as one. Set to 0 to turn the undo journal off.
+# Only the top level of the configuration file can set this.
 undo_history_runs = 50
 
 # Extra terms that `sort` and `process` use to match files to folders.
-# A later layer replaces this list; `--term` flags replace the configured terms.
+# A project section can set its own list, which replaces this one, and `--term`
+# flags replace both.
 user_terms = []

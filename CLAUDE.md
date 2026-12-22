@@ -24,9 +24,13 @@ Run every check through duty, not the tool directly (`pytest`, `typos`, `prek`, 
 
 ## Code
 
-- To add a setting: add it to `src/neatfile/default_config.toml`. In `src/neatfile/config.py`, add the field to `Config`, its converter to `_SCALAR_CONVERTERS` (or its key to `_MERGED_LIST_SETTINGS` for a list that combines global and project values), and its conversion to `_SettingResolver.build`. Document it in the README sample configuration.
+- To add a setting: add it to `src/neatfile/default_config.toml`. In `src/neatfile/config.py`, add the field to `Config` and its converter to `_SCALAR_CONVERTERS` (or its key to `_MERGED_LIST_SETTINGS` for a list that combines global and project values). Document it in the README sample configuration.
 - Import cappa's functions as `from cappa.base import command, invoke`, not as `cappa.command` or `cappa.invoke`. ty resolves those names to cappa's submodules.
 
 ## Manual runs
 
-Run the CLI only against the sandbox that `uv run duty dev-setup` builds in `.development/`, never against real files. The CLI loads `.development/dev-config.toml` automatically. Add `-n` (dry run) to preview changes.
+- Run the CLI only through `uv run duty sandbox args="ARGS"`, for example `uv run duty sandbox args="clean -n files"`. Never run `neatfile` directly, and never pass real files. `-n` (dry run) previews changes.
+- Quote all neatfile arguments in the one `args` value. duty reads a separate word such as `clean` as its own task.
+- The working folder is `.development/`. If it does not exist, run `uv run duty dev-setup` first. Undo journal: `.development/state/neatfile/`.
+- Put scratch files and scripts in the folder that `mktemp -d` returns, by absolute path. Never write to `~` or `$HOME`.
+- Run a script that starts neatfile or imports its code with `uv run python scripts/run_protected.py COMMAND`.
