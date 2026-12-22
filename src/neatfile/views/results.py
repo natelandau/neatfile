@@ -49,6 +49,7 @@ LEFT_REASON_MESSAGES: dict[LeftReason, str] = {
     LeftReason.SKIPPED: "you skipped it",
     LeftReason.NO_FOLDER: "no folder matched",
     LeftReason.FOLDERS_TIED: "{count} folders match equally",
+    LeftReason.NO_PROJECT: "you chose no project",
 }
 NUMBERED_MESSAGE = "numbered, because {name} is taken"
 DATE_SOURCE_MESSAGES: dict[DateSource, str] = {

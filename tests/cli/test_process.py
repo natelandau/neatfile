@@ -9,14 +9,13 @@ import pytest
 from cappa.base import invoke, parse
 
 from neatfile.cli import (
-    NO_DATE_FORMAT_MESSAGE,
     NO_PROJECT_MESSAGE,
     NeatFile,
     ProcessCommand,
     configure_output,
 )
 from neatfile.commands import NO_FILES_MESSAGE
-from neatfile.config import RunOptions
+from neatfile.config import NO_DATE_FORMAT_MESSAGE, RunOptions
 from neatfile.option_values import parse_command_line
 from tests.cli.conftest import run_cli
 

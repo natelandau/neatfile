@@ -86,6 +86,7 @@ class FilePlan:
             already sits in a tied folder has no tie.
         needs_folder (bool): Whether the run sorts and no folder matches.
         project (Project | None): The project the file is matched to, if any.
+        needs_project (bool): Whether the run sorts and nobody has chosen a project for the file.
         keep_backup (bool): Whether a different file that the change replaces is backed up.
     """
 
@@ -99,6 +100,7 @@ class FilePlan:
     tied_count: int
     needs_folder: bool
     project: Project | None = None
+    needs_project: bool = False
     keep_backup: bool = True
 
 
@@ -127,6 +129,7 @@ class LeftReason(StrEnum):
     SKIPPED = "skipped"
     NO_FOLDER = "no_folder"
     FOLDERS_TIED = "folders_tied"
+    NO_PROJECT = "no_project"
 
 
 @dataclass(frozen=True)

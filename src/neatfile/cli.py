@@ -7,7 +7,7 @@ import shutil
 import sys
 from dataclasses import dataclass, fields, replace
 from pathlib import Path  # noqa: TC003
-from typing import Annotated, get_type_hints
+from typing import TYPE_CHECKING, Annotated, get_type_hints
 
 import cappa
 from cappa import Dep
@@ -19,6 +19,8 @@ from rich.traceback import install
 
 from neatfile import constants
 from neatfile.config import (
+    NO_DATE_FORMAT_MESSAGE,
+    UNREADABLE_DATE_MESSAGE,
     Config,
     ConfigError,
     RunOptions,
@@ -27,16 +29,15 @@ from neatfile.config import (
     describe_projects,
     join_with_or,
     load_settings,
-    toml_key,
 )
 from neatfile.constants import DateFallback, Mode, PrintLevel, Separator, TransformCase
-from neatfile.models import Project
 from neatfile.option_values import (
     parse_choice,
     parse_command_line,
     parse_depth,
     parse_verbosity,
 )
+from neatfile.projects import UnusableProjectError, open_project
 from neatfile.usage_errors import UsageError, describe_parser_error
 from neatfile.utils.paths import shell_command, shorten_home
 from neatfile.utils.text import display_text
@@ -50,15 +51,15 @@ from neatfile.views.project_tree import print_project_tree
 from neatfile.views.settings import print_settings
 from neatfile.views.text import symbols_for
 
+if TYPE_CHECKING:
+    from neatfile.models import Project
+
 STOPPED_MESSAGE = "Stopped"
 NO_PROJECT_MESSAGE = "{command} needs a project to file into."
 TREE_NO_PROJECT_MESSAGE = "tree needs a project to show."
-PROJECT_FOLDER_NOT_FOUND_MESSAGE = "The folder for project {name} was not found: {path}"
-PROJECT_PATH_NOT_FOLDER_MESSAGE = "The path of project {name} is not a folder: {path}"
 SETTINGS_FILE_EXISTS_MESSAGE = "Your settings file already exists: {path}"
 WOULD_CREATE_SETTINGS_FILE_MESSAGE = "Would create a settings file: {path}"
 CREATED_SETTINGS_FILE_MESSAGE = "Created {path}"
-NO_DATE_FORMAT_MESSAGE = "{flag} needs a date format."
 DATE_EXAMPLE = "2025-03-31"
 _MAX_PATHS_IN_EXAMPLE = 3
 
@@ -165,8 +166,7 @@ def _require_project(
     Raises:
         cappa.Exit: If no project is selected, or its path is not an existing folder.
     """
-    config = settings.config
-    if config.project is None:
+    if settings.config.project is None:
         project_names = sorted(settings.project_files, key=str.casefold)
         example = [
             _example_with_project(command_name, project_name=name, options=options)
@@ -179,21 +179,11 @@ def _require_project(
         )
         raise cappa.Exit(code=1)
 
-    name = config.project.name
-    project = Project.from_config(project=config.project, strip_stopwords=config.strip_stopwords)
-    if not project.path.is_dir():
-        path = config.project.path.expanduser().absolute()
-        problem = (
-            PROJECT_PATH_NOT_FOLDER_MESSAGE
-            if project.path.exists()
-            else PROJECT_FOLDER_NOT_FOUND_MESSAGE
-        )
-        print_error(
-            problem.format(name=name, path=path),
-            f"Fix path under [projects.{toml_key(name)}] in {settings.project_files[name]}",
-        )
-        raise cappa.Exit(code=1)
-    return project
+    try:
+        return open_project(settings)
+    except UnusableProjectError as error:
+        print_error(error.problem, *error.help_lines)
+        raise cappa.Exit(code=1) from None
 
 
 def _require_usable_date(config: Config, options: RunOptions) -> None:
@@ -223,8 +213,8 @@ def _require_date_format(config: Config, options: RunOptions) -> None:
     Raises:
         cappa.Exit: If one of the options is given and `date_format` is empty.
     """
-    if (options.date_only or options.date is not None) and not config.date_format:
-        flag = "--date-only" if options.date_only else "--date"
+    flag = options.option_needing_date_format
+    if flag is not None and not config.date_format:
         print_error(
             NO_DATE_FORMAT_MESSAGE.format(flag=flag),
             "Add one to the command, such as -f %Y-%m-%d",
@@ -249,7 +239,7 @@ def _require_readable_date(config: Config, options: RunOptions) -> None:
     from neatfile.features.cleaning import parse_date_option  # noqa: PLC0415
 
     if parse_date_option(options.date, config=config) is None:
-        problem = f"--date cannot be {options.date}."
+        problem = UNREADABLE_DATE_MESSAGE.format(date=options.date)
         help_line = f"Write a full date, such as {DATE_EXAMPLE}, 'March 31 2025', or yesterday"
         raise UsageError(problem, help_line)
 

@@ -11,8 +11,9 @@ from cappa.base import invoke
 
 from neatfile import constants
 from neatfile.approval import CLOSED_WITHOUT_CHANGES_MESSAGE, CONFIRMATION_NO_INPUT_MESSAGE
-from neatfile.cli import NO_DATE_FORMAT_MESSAGE, NeatFile, configure_output
+from neatfile.cli import NeatFile, configure_output
 from neatfile.commands import NO_FILES_MESSAGE
+from neatfile.config import NO_DATE_FORMAT_MESSAGE
 from neatfile.features import journal_path, read_journal
 from tests.cli.conftest import run_cli
 from tests.metadata_files import pdf_with_creation_date

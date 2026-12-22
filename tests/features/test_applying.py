@@ -434,6 +434,7 @@ def test_recorded_is_true_once_a_change_reached_the_journal(tmp_path):
         (LeftReason.SKIPPED, 0),
         (LeftReason.NO_FOLDER, 1),
         (LeftReason.FOLDERS_TIED, 1),
+        (LeftReason.NO_PROJECT, 0),
     ],
 )
 def test_exit_code_for_left_files(tmp_path, left, code):

@@ -195,10 +195,57 @@ def build_run_plan(
     )
 
 
+def build_unassigned_plan(*, config: Config, options: RunOptions, cleans: bool) -> RunPlan:
+    """List the files of a run that sorts before anybody has chosen a project for each one.
+
+    Args:
+        config (Config): The settings of the run without a project, which decide what is ignored.
+        options (RunOptions): The CLI-only values for this run.
+        cleans (bool): Whether the run also cleans filenames.
+
+    Returns:
+        RunPlan: One plan per distinct file that changes nothing, plus the paths not found and
+            the count of skipped entries.
+    """
+    found = find_processable_files(
+        options.files, config=config, max_depth=options.file_search_depth
+    )
+    return RunPlan(
+        files=tuple(unassigned_plan(source) for source in found.sources),
+        not_found=found.not_found,
+        ignored_count=found.ignored_count,
+        sorts=True,
+        cleans=cleans,
+    )
+
+
+def unassigned_plan(source: Path) -> FilePlan:
+    """Plan nothing for a file that has no project.
+
+    Args:
+        source (Path): The file's absolute path, with its parent resolved.
+
+    Returns:
+        FilePlan: A plan that keeps the file's name.
+    """
+    return FilePlan(
+        source=source,
+        name=source.name,
+        separator="",
+        date=None,
+        date_text="",
+        removed_words=(),
+        folders=(),
+        tied_count=0,
+        needs_folder=False,
+        needs_project=True,
+    )
+
+
 def starting_decision(file: FilePlan, *, attended: bool) -> Decision:
     """Choose what happens to a file before the user changes anything.
 
-    A file with no matching folder is left, with its current name and folder. A file whose best
+    A file with no project or no matching folder is left, with its current name and folder. A file whose best
     folders tie goes to the first one when a person is there to review it, and is left otherwise.
 
     Args:
@@ -208,8 +255,9 @@ def starting_decision(file: FilePlan, *, attended: bool) -> Decision:
     Returns:
         Decision: The decision to start from.
     """
-    if file.needs_folder:
-        return Decision(name=file.source.name, folder=file.source.parent, left=LeftReason.NO_FOLDER)
+    if file.needs_project or file.needs_folder:
+        reason = LeftReason.NO_PROJECT if file.needs_project else LeftReason.NO_FOLDER
+        return Decision(name=file.source.name, folder=file.source.parent, left=reason)
     if file.folders:
         tied_and_unattended = file.tied_count > 0 and not attended
         return Decision(
