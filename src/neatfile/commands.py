@@ -1,6 +1,6 @@
 """Execute CLI commands."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import ExitStack, nullcontext
 from datetime import datetime
 from pathlib import Path
@@ -31,7 +31,7 @@ from neatfile.features import (
     starting_decisions,
     trim_journal,
 )
-from neatfile.models import Project, ResolvedFile, RunPlan, RunResult
+from neatfile.models import FilePlan, Project, ResolvedFile, RunPlan, RunResult
 from neatfile.utils.interrupts import InterruptFlag, stop_between_files
 from neatfile.utils.paths import display_path, shorten_home
 from neatfile.utils.text import display_text
@@ -163,7 +163,9 @@ def _stop_when_nothing_was_found(plan: RunPlan, *, mode: Mode, options: RunOptio
     raise cappa.Exit(code=1)
 
 
-def _explain_changes(settings: Settings, options: RunOptions) -> ChangeExplainer:
+def _explain_changes(
+    settings: Settings, options: RunOptions
+) -> Callable[[FilePlan], ChangeExplainer]:
     """Describe the case setting in the words the user would use for where it came from.
 
     Args:
@@ -171,10 +173,12 @@ def _explain_changes(settings: Settings, options: RunOptions) -> ChangeExplainer
         options (RunOptions): The CLI-only values for this run.
 
     Returns:
-        ChangeExplainer: The case names get and where that choice was made.
+        Callable[[FilePlan], ChangeExplainer]: Returns the case a file's name gets and where that
+            choice was made.
     """
     if options.date_only:
-        return ChangeExplainer(case="unchanged", case_source="--date-only")
+        unchanged = ChangeExplainer(case="unchanged", case_source="--date-only")
+        return lambda _file: unchanged
     origin = settings.origins["transform_case"][0]
     file_descriptions = {
         str(constants.USER_CONFIG_PATH): "your settings",
@@ -188,7 +192,8 @@ def _explain_changes(settings: Settings, options: RunOptions) -> ChangeExplainer
         case_source = file_descriptions.get(origin.name, origin.name)
     else:
         case_source = origin.name
-    return ChangeExplainer(case=settings.config.transform_case.value, case_source=case_source)
+    explainer = ChangeExplainer(case=settings.config.transform_case.value, case_source=case_source)
+    return lambda _file: explainer
 
 
 def _apply_and_record(
@@ -221,7 +226,6 @@ def _apply_and_record(
             files,
             not_found=plan.not_found,
             recorder=recorder,
-            keep_backup=not config.overwrite_existing,
             progress_label=FILING_LABEL if mode.sorts else RENAMING_LABEL,
             interrupt=interrupt,
         )
@@ -282,7 +286,6 @@ def _run_files(
     files = resolve_files(plan.files, decisions)
     has_detail = mode.cleans and pp.get_default().verbosity >= 1
     explain = _explain_changes(settings, options) if has_detail else None
-    keep_backup = not config.overwrite_existing
 
     has_changes = any(file.changes for file in files)
     needs_approval = has_changes or any(file.needs_folder or file.tied_count for file in plan.files)
@@ -294,7 +297,7 @@ def _run_files(
         # Only a run that opens the screen pays for loading it
         from neatfile.review import ReviewState  # noqa: PLC0415
 
-        state = ReviewState(plan, keep_backup=keep_backup)
+        state = ReviewState(plan)
         approve_on_screen(state)
         files = state.files
     elif review is ReviewMethod.QUESTION and has_changes:
@@ -303,7 +306,6 @@ def _run_files(
             plan=plan,
             console=pp.console(),
             kind=ReportKind.PREVIEW,
-            keep_backup=keep_backup,
             explain=explain,
         )
         if not ask_whether_to_apply():
@@ -336,7 +338,6 @@ def _run_files(
             plan=plan,
             console=pp.console(),
             kind=ReportKind.DRY_RUN if options.dry_run else ReportKind.DONE,
-            keep_backup=keep_backup,
             explain=explain,
             show_changed=is_terminal,
             planning_flags=options.planning_flags,

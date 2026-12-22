@@ -97,6 +97,7 @@ def plan_file(inbox, project):
             ),
             tied_count=tied,
             needs_folder=sorts and not folders,
+            project=project if sorts else None,
         )
 
     return _plan_file
@@ -112,10 +113,9 @@ def review(project):
                 files=files,
                 not_found=tuple(not_found),
                 ignored_count=0,
-                project=project if sorts else None,
+                sorts=sorts,
                 cleans=cleans,
-            ),
-            keep_backup=True,
+            )
         )
 
     return _review

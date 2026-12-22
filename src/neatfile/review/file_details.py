@@ -140,13 +140,11 @@ class FileDetails(SizedDetails):
         file (ResolvedFile): The file as it is resolved now.
         options (tuple[FolderOption, ...]): The folders it can go to, in the order the keys walk them.
         chosen (int): The place of the current choice in `options`.
-        keep_backup (bool): Whether a file the change replaces is backed up.
     """
 
     file: ResolvedFile
     options: tuple[FolderOption, ...]
     chosen: int
-    keep_backup: bool
 
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
         """Yield the names, the folder choices around the current one, then the reasons to look closer."""
@@ -234,7 +232,7 @@ class FileDetails(SizedDetails):
 
     def _reasons(self, symbols: Symbols) -> tuple[str, ...]:
         """Return the reasons to look closer that still apply."""
-        return reason_lines(self.file, keep_backup=self.keep_backup, symbols=symbols)
+        return reason_lines(self.file, symbols=symbols)
 
     @staticmethod
     def _one_line_each(

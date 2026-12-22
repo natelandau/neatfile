@@ -26,7 +26,7 @@ if TYPE_CHECKING:
         read_journal,
         trim_journal,
     )
-    from .planning import build_run_plan, starting_decisions
+    from .planning import build_run_plan, plan_file, starting_decision, starting_decisions
     from .resolving import numbered_name, resolve_files
     from .sorting import match_folders
     from .undoing import (
@@ -69,10 +69,12 @@ _MODULE_OF_NAME = {
     "newest_run": "undoing",
     "numbered_name": "resolving",
     "parse_date_option": "cleaning",
+    "plan_file": "planning",
     "planned_result": "applying",
     "preview_newest_run": "undoing",
     "read_journal": "journal",
     "resolve_files": "resolving",
+    "starting_decision": "planning",
     "starting_decisions": "planning",
     "trim_journal": "journal",
     "undo_newest_run": "undoing",
@@ -122,10 +124,12 @@ __all__ = [
     "newest_run",
     "numbered_name",
     "parse_date_option",
+    "plan_file",
     "planned_result",
     "preview_newest_run",
     "read_journal",
     "resolve_files",
+    "starting_decision",
     "starting_decisions",
     "trim_journal",
     "undo_newest_run",

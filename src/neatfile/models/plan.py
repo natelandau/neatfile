@@ -85,6 +85,8 @@ class FilePlan:
         tied_count (int): How many folders tie for best, or 0 when there is no tie. A file that
             already sits in a tied folder has no tie.
         needs_folder (bool): Whether the run sorts and no folder matches.
+        project (Project | None): The project the file is matched to, if any.
+        keep_backup (bool): Whether a different file that the change replaces is backed up.
     """
 
     source: Path
@@ -96,6 +98,8 @@ class FilePlan:
     folders: tuple[FolderChoice, ...]
     tied_count: int
     needs_folder: bool
+    project: Project | None = None
+    keep_backup: bool = True
 
 
 @dataclass(frozen=True)
@@ -106,14 +110,14 @@ class RunPlan:
         files (tuple[FilePlan, ...]): One plan per distinct file, in path order.
         not_found (tuple[Path, ...]): Paths named on the command line that do not exist.
         ignored_count (int): Files and folders skipped by an ignore rule or as symbolic links.
-        project (Project | None): The project files are sorted into, if the run sorts.
+        sorts (bool): Whether the run moves files into the folders of a project.
         cleans (bool): Whether the run cleans filenames.
     """
 
     files: tuple[FilePlan, ...]
     not_found: tuple[Path, ...]
     ignored_count: int
-    project: Project | None
+    sorts: bool
     cleans: bool
 
 

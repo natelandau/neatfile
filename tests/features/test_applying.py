@@ -22,7 +22,11 @@ MoveFunction = Callable[..., Path | None]
 
 
 def _resolved(
-    source: Path, *, name: str | None = None, left: LeftReason | None = None
+    source: Path,
+    *,
+    name: str | None = None,
+    left: LeftReason | None = None,
+    keep_backup: bool = True,
 ) -> ResolvedFile:
     """Build a resolved file that moves to `name` in `source`'s folder, or is left."""
     plan = FilePlan(
@@ -35,6 +39,7 @@ def _resolved(
         folders=(),
         tied_count=0,
         needs_folder=False,
+        keep_backup=keep_backup,
     )
     folder = source.parent
     return ResolvedFile(
@@ -100,7 +105,7 @@ def test_failed_move_does_not_stop_the_run(tmp_path, monkeypatch):
     files = _three_files(tmp_path)
     _raise_on_call(monkeypatch, 2, PermissionError(errno.EACCES, "Permission denied"))
 
-    result = apply_changes(files, not_found=(), recorder=None, keep_backup=True)
+    result = apply_changes(files, not_found=(), recorder=None)
 
     assert [moved.file.plan.source.name for moved in result.changed] == ["old1.txt", "old3.txt"]
     assert (tmp_path / "new3.txt").exists()
@@ -116,7 +121,7 @@ def test_file_deleted_before_applying_is_reported(tmp_path):
     files = _three_files(tmp_path)
     (tmp_path / "old2.txt").unlink()
 
-    result = apply_changes(files, not_found=(), recorder=None, keep_backup=True)
+    result = apply_changes(files, not_found=(), recorder=None)
 
     assert len(result.changed) == 2
     assert [(failure.path.name, failure.reason) for failure in result.failed] == [
@@ -131,7 +136,7 @@ def test_not_found_paths_follow_the_move_failures(tmp_path):
     (tmp_path / "old1.txt").unlink()
     missing = tmp_path / "missing.txt"
 
-    result = apply_changes(files, not_found=[missing], recorder=None, keep_backup=True)
+    result = apply_changes(files, not_found=[missing], recorder=None)
 
     assert [failure.path.name for failure in result.failed] == ["old1.txt", "missing.txt"]
     assert {failure.reason for failure in result.failed} == {NOT_FOUND_REASON}
@@ -143,9 +148,7 @@ def test_name_taken_before_applying_is_backed_up(tmp_path):
     source.write_text("moved")
     (tmp_path / "new.txt").write_text("appeared later")
 
-    result = apply_changes(
-        [_resolved(source, name="new.txt")], not_found=(), recorder=None, keep_backup=True
-    )
+    result = apply_changes([_resolved(source, name="new.txt")], not_found=(), recorder=None)
 
     (moved,) = result.changed
     assert (tmp_path / "new.txt").read_text() == "moved"
@@ -157,14 +160,29 @@ def test_name_taken_before_applying_is_backed_up(tmp_path):
 @pytest.mark.parametrize("keep_backup", [True, False])
 def test_file_that_appears_after_planning_is_reported_as_replaced(tmp_path, keep_backup):
     """Verify the result says a file was replaced even when the plan expected a free name."""
-    files = _three_files(tmp_path)[:2]
+    first, second = _three_files(tmp_path)[:2]
+    files = [replace(first, plan=replace(first.plan, keep_backup=keep_backup)), second]
     files[0].destination.write_text("appeared")
 
-    result = apply_changes(files, not_found=(), recorder=None, keep_backup=keep_backup)
+    result = apply_changes(files, not_found=(), recorder=None)
 
     assert files[0].destination.read_text() == "1"
     assert [change.replaced for change in result.changed] == [True, False]
     assert (result.changed[0].backup is not None) is keep_backup
+
+
+def test_each_file_follows_its_own_backup_rule(tmp_path):
+    """Verify one run can back up what one file replaces and overwrite what another replaces."""
+    files = []
+    for name, keep_backup in (("kept", True), ("lost", False)):
+        source = tmp_path / f"{name}-old.txt"
+        source.write_text("moved")
+        (tmp_path / f"{name}.txt").write_text("replaced")
+        files.append(_resolved(source, name=f"{name}.txt", keep_backup=keep_backup))
+
+    result = apply_changes(files, not_found=(), recorder=None)
+
+    assert [change.backup is not None for change in result.changed] == [True, False]
 
 
 def test_partial_move_reason_names_both_copies(tmp_path, monkeypatch):
@@ -179,9 +197,7 @@ def test_partial_move_reason_names_both_copies(tmp_path, monkeypatch):
     )
     _raise_on_call(monkeypatch, 1, error)
 
-    result = apply_changes(
-        [_resolved(source, name="new.txt")], not_found=(), recorder=None, keep_backup=True
-    )
+    result = apply_changes([_resolved(source, name="new.txt")], not_found=(), recorder=None)
 
     assert result.failed[0].reason == str(error)
 
@@ -198,7 +214,7 @@ def test_interrupt_stops_after_the_current_file(tmp_path, monkeypatch, signal_nu
     handlers_before = [signal.getsignal(number) for number in (signal.SIGINT, signal_number)]
 
     with _recorder(tmp_path) as recorder:
-        result = apply_changes(files, not_found=(), recorder=recorder, keep_backup=True)
+        result = apply_changes(files, not_found=(), recorder=recorder)
 
     assert len(result.changed) == 2
     assert len(read_journal(tmp_path / "journal.jsonl").entries) == 2
@@ -218,7 +234,7 @@ def test_ignored_stop_signal_stays_ignored(tmp_path, monkeypatch):
     try:
         _run_before_call(monkeypatch, 2, lambda: _send_interrupt(signal.SIGHUP))
         with _recorder(tmp_path) as recorder:
-            result = apply_changes(files, not_found=(), recorder=recorder, keep_backup=True)
+            result = apply_changes(files, not_found=(), recorder=recorder)
         assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
     finally:
         signal.signal(signal.SIGHUP, previous)
@@ -324,7 +340,9 @@ def test_ctrl_c_after_any_step_of_a_replacement_loses_nothing(
         if destination_kind == "folder" and renames_work == "nowhere":
             # Only a rename replaces a folder that cannot be deleted
             (destination / "locked").chmod(0o700)
-        file = replace(_resolved(source, name="x"), destination=destination)
+        file = replace(
+            _resolved(source, name="x", keep_backup=keep_backup), destination=destination
+        )
         journal = run_folder / "journal.jsonl"
         source.parent.chmod(source_folder_mode)
 
@@ -332,7 +350,7 @@ def test_ctrl_c_after_any_step_of_a_replacement_loses_nothing(
         with _recorder(run_folder) as recorder, monkeypatch.context() as patch:
             _limit_renames(patch, renames_work)
             steps = _interrupt_after_step(patch, step)
-            result = apply_changes([file], not_found=(), recorder=recorder, keep_backup=keep_backup)
+            result = apply_changes([file], not_found=(), recorder=recorder)
             step_count = len(steps)
 
         # Then: The file moved and is recorded with its backup, or nothing changed
@@ -369,9 +387,7 @@ def test_run_works_outside_the_main_thread(tmp_path):
     results = []
 
     thread = threading.Thread(
-        target=lambda: results.append(
-            apply_changes(files, not_found=(), recorder=None, keep_backup=True)
-        )
+        target=lambda: results.append(apply_changes(files, not_found=(), recorder=None))
     )
     thread.start()
     thread.join()
@@ -390,7 +406,7 @@ def test_journal_failure_stops_the_run(tmp_path, monkeypatch):
 
     monkeypatch.setattr(RunRecorder, "record", fail_to_record)
 
-    result = apply_changes(files, not_found=(), recorder=_recorder(tmp_path), keep_backup=True)
+    result = apply_changes(files, not_found=(), recorder=_recorder(tmp_path))
 
     assert len(result.changed) == 1
     assert result.untouched_count == 2
@@ -406,7 +422,7 @@ def test_recorded_is_true_once_a_change_reached_the_journal(tmp_path):
     files = _three_files(tmp_path)
 
     with _recorder(tmp_path) as recorder:
-        result = apply_changes(files, not_found=(), recorder=recorder, keep_backup=True)
+        result = apply_changes(files, not_found=(), recorder=recorder)
 
     assert result.recorded
     assert result.exit_code == 0
@@ -425,9 +441,7 @@ def test_exit_code_for_left_files(tmp_path, left, code):
     source = tmp_path / "a.txt"
     source.touch()
 
-    result = apply_changes(
-        [_resolved(source, left=left)], not_found=(), recorder=None, keep_backup=True
-    )
+    result = apply_changes([_resolved(source, left=left)], not_found=(), recorder=None)
 
     assert result.left[0].plan.source == source
     assert not result.changed
@@ -439,7 +453,7 @@ def test_unchanged_files_appear_nowhere(tmp_path):
     source = tmp_path / "a.txt"
     source.touch()
 
-    result = apply_changes([_resolved(source)], not_found=(), recorder=None, keep_backup=True)
+    result = apply_changes([_resolved(source)], not_found=(), recorder=None)
 
     assert (result.changed, result.left, result.failed) == ((), (), ())
 
@@ -468,7 +482,7 @@ def test_symbolic_link_loop_in_a_folder_fails_only_that_file(tmp_path):
     looped = files[1]
     files[1] = replace(looped, destination=tmp_path / "loop_a" / "new2.txt")
 
-    result = apply_changes(files, not_found=(), recorder=None, keep_backup=True)
+    result = apply_changes(files, not_found=(), recorder=None)
 
     assert [moved.file.plan.source.name for moved in result.changed] == ["old1.txt", "old3.txt"]
     assert [failure.path.name for failure in result.failed] == ["old2.txt"]
@@ -485,7 +499,7 @@ def test_unresolvable_folder_reason_is_the_system_message(tmp_path, monkeypatch)
 
     monkeypatch.setattr(Path, "resolve", refuse)
 
-    result = apply_changes(files, not_found=(), recorder=None, keep_backup=True)
+    result = apply_changes(files, not_found=(), recorder=None)
 
     assert [failure.reason for failure in result.failed] == [message.lower()]
 
@@ -505,7 +519,7 @@ def test_second_interrupt_after_the_move_waits_for_the_record(tmp_path, monkeypa
     monkeypatch.setattr(RunRecorder, "record", interrupt_twice_then_record)
 
     with _recorder(tmp_path) as recorder:
-        result = apply_changes(files, not_found=(), recorder=recorder, keep_backup=True)
+        result = apply_changes(files, not_found=(), recorder=recorder)
 
     assert len(read_journal(tmp_path / "journal.jsonl").entries) == 1
     assert result.interrupted
@@ -527,7 +541,7 @@ def test_second_interrupt_during_a_copy_stops_at_once(tmp_path, monkeypatch):
     _limit_renames(monkeypatch, "nowhere")
 
     with _recorder(tmp_path) as recorder:
-        result = apply_changes(files, not_found=(), recorder=recorder, keep_backup=True)
+        result = apply_changes(files, not_found=(), recorder=recorder)
 
     assert [change.file.plan.source.name for change in result.changed] == ["old1.txt"]
     assert (result.failed, result.untouched_count, result.interrupted) == ((), 2, True)
@@ -553,7 +567,6 @@ def test_journal_failure_names_the_backup_of_a_replaced_file(tmp_path, monkeypat
         [_resolved(source, name="new.txt")],
         not_found=(),
         recorder=_recorder(tmp_path),
-        keep_backup=True,
     )
 
     backup = result.changed[0].backup

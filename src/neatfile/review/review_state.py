@@ -58,15 +58,13 @@ class _FolderChoices:
 class ReviewState:
     """Show every planned change of a run and let a person change each one before files move."""
 
-    def __init__(self, plan: RunPlan, *, keep_backup: bool):
+    def __init__(self, plan: RunPlan):
         """Start from the plan's own choices, with the first file selected.
 
         Args:
             plan (RunPlan): What was planned for every file.
-            keep_backup (bool): Whether a file that a change replaces is backed up.
         """
         self._plan = plan
-        self._keep_backup = keep_backup
         self._path_checks: dict[Path, bool] = {}
         self._labels = ReviewLabels(plan)
         self._decisions = list(starting_decisions(plan, attended=True))
@@ -171,8 +169,8 @@ class ReviewState:
             case "e":
                 name = name_when_included(self._files[index])
                 self._mode = _Renaming(TextInput(text=name, cursor=len(split_extension(name)[0])))
-            case "f" if self._plan.project is not None:
-                self._mode = FolderSearch(self._plan.project)
+            case "f" if (project := self._plan.files[index].project) is not None:
+                self._mode = FolderSearch(project)
 
     def _press_while_renaming(self, key: str, renaming: _Renaming) -> None:
         """Edit the name, and give it to the file on Enter when it is usable."""
@@ -286,15 +284,16 @@ class ReviewState:
 
     def _folder_options(self, index: int) -> tuple[FolderOption, ...]:
         """Describe the folders from `_folder_paths` for the details pane."""
-        if self._plan.project is None:
+        project = self._plan.files[index].project
+        if project is None:
             return ()
         return (
             *(
-                FolderOption(label=self._labels.folder(match.path), match=match)
+                FolderOption(label=self._labels.folder(match.path, project=project), match=match)
                 for match in self._plan.files[index].folders
             ),
             *(
-                FolderOption(label=self._labels.folder(folder), is_picked=True)
+                FolderOption(label=self._labels.folder(folder, project=project), is_picked=True)
                 for folder in self._choices[index].picked
             ),
             FolderOption(label=STAY_HERE_LABEL),
@@ -342,7 +341,6 @@ class ReviewState:
                 file=self._files[index],
                 options=self._folder_options(index),
                 chosen=self._choices[index].place,
-                keep_backup=self._keep_backup,
                 rows=rows,
             )
         elif selected is not None:
@@ -372,7 +370,7 @@ class ReviewState:
         index = self._selected_file
         return list_keys(
             change_count=self._change_count,
-            sorts=self._plan.project is not None,
+            sorts=self._plan.sorts,
             is_filtered=bool(self._filter.text),
             selected=None if index is None else self._files[index],
             has_folder_choices=index is not None and self._has_folder_choices(index),

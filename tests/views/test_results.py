@@ -77,6 +77,26 @@ def _changed(*files: ResolvedFile) -> RunResult:
     )
 
 
+def _with_backup(file: ResolvedFile, *, keep_backup: bool) -> ResolvedFile:
+    """Return the file with another rule for what it replaces."""
+    return replace(file, plan=replace(file.plan, keep_backup=keep_backup))
+
+
+def _in_project(
+    result: RunResult, *, project: Project | None, keep_backup: bool = True
+) -> RunResult:
+    """Return the result with every file matched to one project."""
+
+    def assign(file: ResolvedFile) -> ResolvedFile:
+        return replace(file, plan=replace(file.plan, project=project, keep_backup=keep_backup))
+
+    return replace(
+        result,
+        changed=tuple(replace(change, file=assign(change.file)) for change in result.changed),
+        left=tuple(assign(file) for file in result.left),
+    )
+
+
 def _render(
     result: RunResult,
     *,
@@ -92,6 +112,7 @@ def _render(
     links: bool = False,
 ) -> str:
     """Print a result to a console of the given width and return what it wrote."""
+    result = _in_project(result, project=project, keep_backup=keep_backup)
     files = (*(change.file.plan for change in result.changed), *(left.plan for left in result.left))
     if not files:
         files = tuple(
@@ -105,11 +126,12 @@ def _render(
     )
     print_result(
         result,
-        plan=RunPlan(files=files, not_found=(), ignored_count=0, project=project, cleans=cleans),
+        plan=RunPlan(
+            files=files, not_found=(), ignored_count=0, sorts=project is not None, cleans=cleans
+        ),
         console=console,
         kind=kind,
-        keep_backup=keep_backup,
-        explain=explain,
+        explain=None if explain is None else lambda _: explain,
         show_changed=show_changed,
     )
     stream.flush()
@@ -457,14 +479,13 @@ def test_unsafe_names_never_reach_the_terminal(tmp_path, project, encoding):
 
     for kind in (ReportKind.DONE, ReportKind.DRY_RUN):
         print_result(
-            result,
+            _in_project(result, project=project),
             plan=RunPlan(
-                files=(tied.plan,), not_found=(), ignored_count=0, project=project, cleans=True
+                files=(tied.plan,), not_found=(), ignored_count=0, sorts=True, cleans=True
             ),
             console=console,
             kind=kind,
-            keep_backup=True,
-            explain=ChangeExplainer(case="lower", case_source="CLI flag"),
+            explain=lambda _: ChangeExplainer(case="lower", case_source="CLI flag"),
         )
 
     buffer.flush()
@@ -489,14 +510,30 @@ def test_every_reason_to_look_closer_is_listed(tmp_path, project, keep_backup):
         ),
     )
 
-    assert reason_lines(plain, keep_backup=keep_backup) == ()
-    assert len(reason_lines(unsure, keep_backup=keep_backup)) == 2
-    assert len(reason_lines(replace(plain, numbered_from="b.txt"), keep_backup=keep_backup)) == 1
-    assert len(reason_lines(replace(plain, replaces_existing=True), keep_backup=keep_backup)) == 1
+    assert reason_lines(_with_backup(plain, keep_backup=keep_backup)) == ()
+    assert len(reason_lines(_with_backup(unsure, keep_backup=keep_backup))) == 2
+    assert (
+        len(
+            reason_lines(
+                _with_backup(replace(plain, numbered_from="b.txt"), keep_backup=keep_backup)
+            )
+        )
+        == 1
+    )
+    assert (
+        len(
+            reason_lines(
+                _with_backup(replace(plain, replaces_existing=True), keep_backup=keep_backup)
+            )
+        )
+        == 1
+    )
 
 
 def test_replacing_a_file_says_whether_a_backup_is_kept(tmp_path):
     """Verify a planned overwrite reads differently from a planned backup."""
     file = replace(_resolved(tmp_path / "a.txt", tmp_path / "b.txt"), replaces_existing=True)
 
-    assert reason_lines(file, keep_backup=True) != reason_lines(file, keep_backup=False)
+    assert reason_lines(_with_backup(file, keep_backup=True)) != reason_lines(
+        _with_backup(file, keep_backup=False)
+    )

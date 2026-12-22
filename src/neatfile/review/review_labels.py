@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from neatfile.models import LeftReason, ResolvedFile, RunPlan
+from neatfile.models import LeftReason, Project, ResolvedFile, RunPlan
 from neatfile.utils.paths import display_path
 from neatfile.views.result_trees import count_files, folder_label
 
@@ -134,26 +134,29 @@ class ReviewLabels:
             plan (RunPlan): What was planned for every file.
         """
         self._plan = plan
-        self._folder_names: dict[Path, str] = {}
+        self._folder_names: dict[tuple[Path, Project | None], str] = {}
         folders = {file.source.parent for file in plan.files}
         self._subject = ""
-        if plan.project is not None:
-            self._subject = plan.project.name
+        project = next((file.project for file in plan.files), None)
+        if project is not None:
+            self._subject = project.name
         elif len(folders) == 1:
             self._subject = folder_label(folders.pop(), None)
 
-    def folder(self, folder: Path) -> str:
+    def folder(self, folder: Path, *, project: Project | None) -> str:
         """Name a folder, working it out once because a large run shows few folders on many rows.
 
         Args:
             folder (Path): The folder's absolute path.
+            project (Project | None): The project of the file that goes there, if any.
 
         Returns:
             str: The name, not yet safe to print.
         """
-        if folder not in self._folder_names:
-            self._folder_names[folder] = folder_label(folder, self._plan.project)
-        return self._folder_names[folder]
+        key = (folder, project)
+        if key not in self._folder_names:
+            self._folder_names[key] = folder_label(folder, project)
+        return self._folder_names[key]
 
     def file_row(self, file: ResolvedFile, *, index: int, group: str) -> ListRow:
         """Build the list row for one file.
@@ -229,8 +232,9 @@ class ReviewLabels:
 
     def _destination(self, file: ResolvedFile) -> str:
         """Say which folder a file goes to, in a run that sorts."""
-        if self._plan.project is None:
+        project = file.plan.project
+        if project is None:
             return ""
         if file.decision.folder == file.plan.source.parent:
             return "stays here"
-        return self.folder(file.decision.folder)
+        return self.folder(file.decision.folder, project=project)

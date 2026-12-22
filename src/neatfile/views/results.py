@@ -1,6 +1,6 @@
 """Print what a run did, or would do, as trees of files."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -14,6 +14,7 @@ from neatfile.models import (
     ChangedFile,
     DateSource,
     FailedFile,
+    FilePlan,
     LeftReason,
     PlannedDate,
     Project,
@@ -85,14 +86,14 @@ class _Report:
     symbols: Symbols
     project: Project | None
     kind: ReportKind
-    keep_backup: bool
-    explain: ChangeExplainer | None
+    sorts: bool
+    explain: Callable[[FilePlan], ChangeExplainer] | None
     planning_flags: Sequence[str]
 
     @property
     def verb(self) -> str:
         """Return the word for what happens to a file."""
-        return "renamed" if self.project is None else "filed"
+        return "filed" if self.sorts else "renamed"
 
 
 def _date_reading_line(planned: PlannedDate, other: date, *, symbols: Symbols) -> str:
@@ -106,14 +107,11 @@ def _date_reading_line(planned: PlannedDate, other: date, *, symbols: Symbols) -
     return f"{quoted} read as {chosen}, could be {alternative}"
 
 
-def reason_lines(
-    file: ResolvedFile, *, keep_backup: bool, symbols: Symbols = UNICODE_SYMBOLS
-) -> tuple[str, ...]:
+def reason_lines(file: ResolvedFile, *, symbols: Symbols = UNICODE_SYMBOLS) -> tuple[str, ...]:
     """List the reasons to look closer at a planned change before it is applied.
 
     Args:
         file (ResolvedFile): The planned change.
-        keep_backup (bool): Whether a file the change replaces is backed up.
         symbols (Symbols): The symbols the console can print.
 
     Returns:
@@ -128,7 +126,7 @@ def reason_lines(
     if file.numbered_from is not None:
         lines.append(NUMBERED_MESSAGE.format(name=display_text(file.numbered_from)))
     if file.replaces_existing:
-        fate = "backed up" if keep_backup else "overwritten"
+        fate = "backed up" if plan.keep_backup else "overwritten"
         lines.append(f"a file with this name exists and will be {fate}")
     return tuple(lines)
 
@@ -191,7 +189,7 @@ def _changed_heading(report: _Report, *, count: int, folder: Path | None) -> Tex
 def _change_notes(report: _Report, change: ChangedFile) -> tuple[str, ...]:
     """List what to know about a change beyond its new name, before or after it is made."""
     if report.kind.is_prediction:
-        return reason_lines(change.file, keep_backup=report.keep_backup, symbols=report.symbols)
+        return reason_lines(change.file, symbols=report.symbols)
     return _outcome_lines(change)
 
 
@@ -263,7 +261,7 @@ def _changed_tree(report: _Report, changes: Sequence[ChangedFile]) -> Tree:
             for line in _change_notes(report, change):
                 node.add(Text(line, style="yellow" if report.kind.is_prediction else "dim"))
             if report.explain is not None:
-                node.add(_explanation(change.file, report.explain))
+                node.add(_explanation(change.file, report.explain(change.file.plan)))
     return tree
 
 
@@ -320,7 +318,7 @@ def _failed_tree(report: _Report, failed: Sequence[FailedFile]) -> Tree:
 
 
 def _nothing_changed_line(report: _Report, count: int) -> Text:
-    if report.project is None:
+    if not report.sorts:
         message = (
             "The name is already clean" if count == 1 else f"All {count} names are already clean"
         )
@@ -357,7 +355,7 @@ def _choose_folder_line(report: _Report, result: RunResult, *, plan: RunPlan) ->
     Returns:
         Text | None: The command, or None when no file is tied or no name can be shown exactly.
     """
-    if plan.project is None:
+    if report.project is None:
         return None
     paths = [
         display_path(file.plan.source)
@@ -369,7 +367,7 @@ def _choose_folder_line(report: _Report, result: RunResult, *, plan: RunPlan) ->
     if not typable:
         return None
     command = "process" if plan.cleans else "sort"
-    words = ["neatfile", command, "-p", plan.project.name, *report.planning_flags]
+    words = ["neatfile", command, "-p", report.project.name, *report.planning_flags]
     return Text(f"Choose a folder: {shell_command(words, paths=typable)}")
 
 
@@ -401,8 +399,7 @@ def print_result(
     plan: RunPlan,
     console: Console,
     kind: ReportKind,
-    keep_backup: bool,
-    explain: ChangeExplainer | None,
+    explain: Callable[[FilePlan], ChangeExplainer] | None,
     show_changed: bool = True,
     planning_flags: Sequence[str] = (),
 ) -> None:
@@ -414,8 +411,8 @@ def print_result(
         console (Console): Where to print.
         kind (ReportKind): Whether the files changed, or would change in a dry run or once a
             person approves.
-        keep_backup (bool): Whether a file that a change replaces is backed up.
-        explain (ChangeExplainer | None): Explains each changed name, or None for no explanation.
+        explain (Callable[[FilePlan], ChangeExplainer] | None): Explains the changed name of a
+            file, or None for no explanation.
         show_changed (bool): List the changed files. Pass False when they are listed elsewhere, to
             print only a line for each one that replaced a file, was numbered, or needs a closer look.
         planning_flags (Sequence[str]): The run's flags that change what it plans, which a
@@ -424,9 +421,10 @@ def print_result(
     report = _Report(
         console=console,
         symbols=symbols_for(console),
-        project=plan.project,
+        # Every file of a run has the same project
+        project=next((file.project for file in plan.files), None),
+        sorts=plan.sorts,
         kind=kind,
-        keep_backup=keep_backup,
         explain=explain,
         planning_flags=planning_flags,
     )
