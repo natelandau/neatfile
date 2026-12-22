@@ -7,6 +7,7 @@ import re
 import shutil
 import signal
 import stat
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import IO
@@ -425,6 +426,8 @@ def test_links_in_a_folder_move_as_links(tmp_path, monkeypatch, copy_fails) -> N
 
 def _unlock_all(folder: Path) -> None:
     """Clear the locked flag of a folder and of everything in it, without entering a link."""
+    if sys.platform == "linux" or sys.platform == "win32":
+        return
     paths = [folder]
     for root, folders, files in os.walk(folder, followlinks=False):
         paths.extend(Path(root) / name for name in (*folders, *files))
@@ -443,8 +446,9 @@ def test_failed_folder_copy_leaves_no_locked_copy(tmp_path, monkeypatch) -> None
     (source / "locked link").symlink_to("locked folder")
     (source / "unreadable.txt").write_text("secret")
     (source / "unreadable.txt").chmod(0)
-    os.chflags(source / "locked folder", stat.UF_IMMUTABLE)
-    os.chflags(source / "locked link", stat.UF_IMMUTABLE, follow_symlinks=False)
+    if sys.platform != "linux" and sys.platform != "win32":
+        os.chflags(source / "locked folder", stat.UF_IMMUTABLE)
+        os.chflags(source / "locked link", stat.UF_IMMUTABLE, follow_symlinks=False)
     _fail_renames(monkeypatch, of_source=errno.EXDEV, of_others=None)
 
     try:

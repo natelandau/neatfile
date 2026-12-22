@@ -5,6 +5,7 @@ import os
 import secrets
 import shutil
 import stat
+import sys
 from collections.abc import Sequence
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -209,7 +210,8 @@ def _copy_status(source: Path, destination: Path, *, follow_symlinks: bool = Tru
     shutil.copystat(source, destination, follow_symlinks=follow_symlinks)
     status = destination.stat(follow_symlinks=follow_symlinks)
     flags = getattr(status, "st_flags", 0)
-    if flags & _LOCKED_FLAGS:
+    # Only macOS and the BSDs have file flags; the check also tells the type checker so
+    if sys.platform != "linux" and sys.platform != "win32" and flags & _LOCKED_FLAGS:
         os.chflags(destination, flags & ~_LOCKED_FLAGS, follow_symlinks=follow_symlinks)
 
 
