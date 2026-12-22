@@ -18,8 +18,8 @@ PROJECT_FOLDER_UNREACHABLE_MESSAGE = (
 )
 
 
-class UnusableProjectError(Exception):
-    """Report why no file can go into a project.
+class UnusableSettingsError(Exception):
+    """Report why the settings that apply to a file cannot be used in this run.
 
     Attributes:
         problem: What is wrong, in one sentence.
@@ -30,6 +30,10 @@ class UnusableProjectError(Exception):
         self.problem = problem
         self.help_lines = help_lines
         super().__init__("\n".join((problem, *help_lines)))
+
+
+class UnusableProjectError(UnusableSettingsError):
+    """Report why no file can go into a project."""
 
 
 def open_project(settings: Settings) -> Project:

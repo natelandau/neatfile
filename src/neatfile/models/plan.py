@@ -103,6 +103,11 @@ class FilePlan:
     needs_project: bool = False
     keep_backup: bool = True
 
+    @property
+    def is_clean_only(self) -> bool:
+        """Report whether the file gets a clean name and stays in its folder, as in a `clean` run."""
+        return self.project is None and not self.needs_project
+
 
 @dataclass(frozen=True)
 class RunPlan:

@@ -7,7 +7,7 @@ import pytest
 
 from neatfile.config import RunOptions
 from neatfile.constants import Mode
-from neatfile.projects import UnusableProjectError
+from neatfile.projects import UnusableProjectError, UnusableSettingsError
 
 
 @pytest.fixture
@@ -52,6 +52,27 @@ def test_command_line_flags_win_over_every_project(file, write_projects, open_ca
     catalog = open_catalog(cli_overrides={"separator": "space"})
 
     assert catalog.plan_file(file, project_name="work").name == "2024-02-01 budget report.pdf"
+
+
+def test_clean_only_file_gets_the_global_settings(file, write_projects, open_catalog):
+    """Verify a file without a project is cleaned in its folder, with no project's settings."""
+    write_projects()
+
+    plan = open_catalog().clean_file(file)
+
+    assert plan.name == "budget report.pdf"
+    assert plan.is_clean_only
+    assert not plan.folders
+    assert plan.keep_backup
+
+
+def test_command_line_flags_apply_to_a_clean_only_file(file, write_projects, open_catalog):
+    """Verify a flag of the run also decides the name of a file without a project."""
+    write_projects()
+
+    plan = open_catalog(cli_overrides={"separator": "underscore"}).clean_file(file)
+
+    assert plan.name == "budget_report.pdf"
 
 
 def test_project_loads_once(project_roots, file, write_projects, open_catalog):
@@ -136,6 +157,8 @@ def test_date_option_needs_a_date_format_in_the_chosen_project(
 
     with pytest.raises(UnusableProjectError):
         catalog.plan_file(file, project_name="home")
+    with pytest.raises(UnusableSettingsError):
+        catalog.clean_file(file)
     assert catalog.plan_file(file, project_name="work").date is not None
 
 
