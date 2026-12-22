@@ -28,6 +28,7 @@ from neatfile.models import (
 )
 from neatfile.views.result_trees import ReportKind
 from neatfile.views.results import (
+    CLEANED_LABEL,
     LEFT_REASON_MESSAGES,
     NAME_UNCHANGED_MESSAGE,
     PUT_BACK_HINT,
@@ -587,7 +588,8 @@ def test_summary_of_two_projects_fits_the_width(project, width):
     result = _in_two_projects(project)
     long_named = _resolved(Path("/x") / f"{'old name ' * 20}.txt", project.path / "Finance/new.txt")
     moved = _in_project(_changed(long_named), project=project)
-    result = replace(result, changed=(*result.changed, *moved.changed))
+    cleaned = _changed(_resolved(Path("/x") / f"{'other name ' * 20}.txt", Path("/x/tidy.txt")))
+    result = replace(result, changed=(*result.changed, *moved.changed, *cleaned.changed))
 
     output = _render(result, sorts=True, width=width)
 
@@ -649,3 +651,68 @@ def test_dry_run_that_files_nothing_names_the_project(tmp_path, project):
     )
 
     assert f"in {project.name}" in output.splitlines()[0]
+
+
+def test_summary_lists_cleaned_files_after_the_projects(tmp_path, project):
+    """Verify files that were only cleaned are counted and listed apart from the filed ones."""
+    filed = _in_two_projects(project)
+    cleaned = _changed(_resolved(tmp_path / "A b.txt", tmp_path / "tidy.txt"))
+    result = replace(filed, changed=(*cleaned.changed, *filed.changed))
+
+    lines = _render(result, sorts=True).splitlines()
+
+    places = [
+        next(place for place, line in enumerate(lines) if text in line)
+        for text in ("home/", "work/", CLEANED_LABEL, "tidy.txt")
+    ]
+    assert places == sorted(places)
+    assert "2 files" in lines[0]
+    assert "1 cleaned" in lines[0]
+
+
+def test_cleaned_files_are_apart_from_the_folders_of_one_project(tmp_path, project):
+    """Verify the heading names the project, and cleaned files show the folder each is in."""
+    filed = _in_project(
+        _changed(_resolved(tmp_path / "a.txt", project.path / "Finance/b.txt")), project=project
+    )
+    cleaned = _changed(
+        _resolved(tmp_path / "in/C.txt", tmp_path / "in/c.txt"),
+        _resolved(tmp_path / "out/D.txt", tmp_path / "out/d.txt"),
+    )
+    result = replace(filed, changed=(*filed.changed, *cleaned.changed))
+
+    lines = _render(result, sorts=True, width=400).splitlines()
+
+    assert project.name in lines[0]
+    after_label = lines[next(i for i, line in enumerate(lines) if CLEANED_LABEL in line) :]
+    assert sum(line.endswith(("in/", "out/")) for line in after_label) == 2
+    assert not any("Finance/" in line for line in after_label)
+
+
+def test_summary_of_cleaned_files_alone_matches_clean(tmp_path, project):
+    """Verify a run that only cleaned files never says that it filed them."""
+    cleaned = _changed(_resolved(tmp_path / "A b.txt", tmp_path / "a-b.txt"))
+    left = _in_project(
+        RunResult(
+            changed=(),
+            left=(_resolved(tmp_path / "c.txt", tmp_path / "c.txt", left=LeftReason.NO_FOLDER),),
+            failed=(),
+        ),
+        project=project,
+    ).left
+
+    output = _render(replace(cleaned, left=left), sorts=True)
+
+    assert output.startswith(_render(cleaned))
+
+
+def test_stopped_run_with_cleaned_files_counts_every_change(tmp_path, project):
+    """Verify a stopped run never says that a cleaned file was filed."""
+    filed = _in_two_projects(project)
+    cleaned = _changed(_resolved(tmp_path / "A b.txt", tmp_path / "tidy.txt"))
+    result = replace(filed, changed=(*filed.changed, *cleaned.changed), interrupted=True)
+
+    stopped = next(line for line in _render(result, sorts=True).splitlines() if "Stopped" in line)
+
+    assert "3 files" in stopped
+    assert "filed" not in stopped
