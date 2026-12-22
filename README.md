@@ -212,9 +212,9 @@ A filled circle (`●`) marks a file that changes, and an empty circle (`○`) m
 | Up, Down, or `k`, `j` | Select a file. Page Up and Page Down move one page |
 | Enter | Apply every included change, also for files that a filter hides |
 | Left, Right | Choose a different folder for the file |
-| Space | Skip the file, or include it again |
+| Space | Skip the file, or include it again. In `process`, clean the name of a file that has no project, or undo that |
 | `e` | Edit the new name |
-| `p` | Choose the project of the file, if you did not use `--project` |
+| `p` | Choose the project of the file, or `clean only`, if you did not use `--project` |
 | `f` | Search for a folder in the project. Type words from its path, select it with Up, Down, Page Up, or Page Down, and press Enter |
 | `/` | Show only the files whose old or new name contains the text that you type |
 | `q`, Esc | Close the screen and change nothing. If a filter is on, Esc clears the filter first. |
@@ -229,29 +229,34 @@ If the output goes to a terminal but neatfile cannot read keys, it changes nothi
 
 If you run `sort` or `process` in a terminal without `--project`, the screen opens with `no project` beside every file. Press `p` to choose a project for the selected file. The new name and the folder show immediately.
 
+In `process`, a file does not need a project. Press Space to clean its name with your global settings and leave it in its folder. To undo this, press Space again.
+
 ```text
-╭─ Downloads · 4 files · 2 with no project ────────────────────────────────────╮
+╭─ Downloads · 4 files · 1 with no project ────────────────────────────────────╮
 │ Files 4                                                                      │
 │   ○  IMG_4431.jpg                                    no project              │
 │   ●  2025-03-03-invoice-acme.pdf                     work › finance/invoices │
 │ › ●  2025-04-04-school-form.pdf                      home › kids/school      │
-│   ○  tax notes.pdf                                   no project              │
+│   ●  tax notes.pdf                                   clean only              │
 ╰───────────────────────────────────────────────────────────────────── 3 of 4 ─╯
 ╭─ Details ────────────────────────────────────────────────────────────────────╮
 │ Now      school form april 4 2025.pdf                                        │
 │ Project                                                                      │
 │ › home  ~/Documents/home                                                     │
 │   work  ~/work                                                               │
+│   clean only                                                                 │
 │   no project                                                                 │
 ╰──────────────────────────────────────────────────────────────────────────────╯
   ⏎ choose  ↑↓ select  type to narrow  esc cancel
 ```
 
-Type a part of a project's name to make the list shorter, then press Enter. For a file without a project, the list starts on the project that you chose last. For other files, it starts on the project of the file. To give the next file without a project the same one, press Down, `p`, and Enter.
+Type a part of a project's name to make the list shorter, then press Enter. For a file without a project, the list starts on the entry that you chose last. For other files, it starts on the project of the file, or on `clean only`. To give the next file without a project the same entry, press Down, `p`, and Enter.
 
 -   Each file gets the name and date settings of its own project.
--   A file without a project keeps its name and stays where it is. To remove a project from a file, choose `no project`.
+-   `clean only` does the same as Space on a file without a project. `sort` does not have it, because `sort` never changes names.
+-   A file with `no project` keeps its name and stays where it is. To remove a project from a file, choose `no project`.
 -   If no folder in the project matches, the file stays as it is. Press `f` to choose a folder, or Space to clean its name in its own folder.
+-   If you type a name with `e` for a file without a project, `process` renames the file in its own folder.
 -   A name that you type with `e` stays with the file when you choose a different project. A folder that you choose does not.
 -   All files are in one list. An `!` marks each file to look at before you press Enter. The details show the reason, such as equal matches, a date that can be read in two ways, or a name that is taken.
 -   If a project has an invalid setting or its folder is missing, the list shows the problem when you choose it. You can still use the other projects.
@@ -304,7 +309,7 @@ The value of `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, or `XDG_STATE_HOME` must be an 
 
 To see every setting, its value, and where you changed it, run `neatfile config`. Add `--project=NAME` to include the settings of a project.
 
-You can also set preferences for a single project in the configuration file. If you choose projects on the review screen, neatfile finds the files before it knows their projects. Then only the top-level values of `ignore_dotfiles`, `ignore_file_regex`, and `ignored_files` have an effect.
+You can also set preferences for a single project in the configuration file. If you choose projects on the review screen, neatfile finds the files before it knows their projects. Then only the top-level values of `ignore_dotfiles`, `ignore_file_regex`, and `ignored_files` have an effect. A file that you clean without a project uses only the top-level settings.
 
 Values are set in the following order of precedence, highest first:
 
