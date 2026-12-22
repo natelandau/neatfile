@@ -1,6 +1,6 @@
 """Print what a run did, or would do, as trees of files."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -85,7 +85,7 @@ class _Report:
 
     console: Console
     symbols: Symbols
-    project: Project | None
+    projects: tuple[Project, ...]
     kind: ReportKind
     sorts: bool
     explain: Callable[[FilePlan], ChangeExplainer] | None
@@ -95,6 +95,12 @@ class _Report:
     def verb(self) -> str:
         """Return the word for what happens to a file."""
         return "filed" if self.sorts else "renamed"
+
+
+def _distinct_projects(plans: Iterable[FilePlan]) -> tuple[Project, ...]:
+    """Return each project that files have, ordered by name."""
+    by_name = {plan.project.name: plan.project for plan in plans if plan.project is not None}
+    return tuple(by_name[name] for name in sorted(by_name, key=str.casefold))
 
 
 def _date_reading_line(planned: PlannedDate, other: date, *, symbols: Symbols) -> str:
@@ -161,11 +167,15 @@ def _explanation(file: ResolvedFile, explain: ChangeExplainer) -> Text:
     )
 
 
-def _changed_heading(report: _Report, *, count: int, folder: Path | None) -> Text:
+def _changed_heading(
+    report: _Report, *, count: int, projects: Sequence[Project], folder: Path | None
+) -> Text:
     """Build the line above the changed files, naming the project or the one folder they are in."""
     place = Text()
-    if report.project is not None:
-        place = Text(" in ").append_text(linked(report.project.name, report.project.path))
+    if len(projects) > 1:
+        place = Text(f" in {len(projects)} projects")
+    elif projects:
+        place = Text(" in ").append_text(linked(projects[0].name, projects[0].path))
     elif folder is not None:
         place = Text(" in ").append_text(linked(folder_name(folder), folder))
 
@@ -213,13 +223,18 @@ def _unlisted_change_notes(report: _Report, changes: Sequence[ChangedFile]) -> T
 
 def _changed_tree(report: _Report, changes: Sequence[ChangedFile]) -> Tree:
     """Build the tree of files that changed, each new name with its old name beside or below it."""
-    by_folder: dict[Path, list[ChangedFile]] = {}
+    # Two projects can share a folder, so each folder belongs to the project of its files
+    by_folder: dict[tuple[str, Path], list[ChangedFile]] = {}
     for change in changes:
-        by_folder.setdefault(change.file.destination.parent, []).append(change)
-    has_folder_level = report.project is not None or len(by_folder) > 1
+        project = change.file.plan.project
+        project_name = "" if project is None else project.name
+        by_folder.setdefault((project_name, change.file.destination.parent), []).append(change)
+    # Without a change, the heading still says which project the files were matched to
+    projects = _distinct_projects(change.file.plan for change in changes) or report.projects
+    has_folder_level = bool(projects) or len(by_folder) > 1
 
     arrow = f"{report.symbols.old_name} "
-    indent = LEVEL_WIDTH * (2 if has_folder_level else 1)
+    indent = LEVEL_WIDTH * (1 + has_folder_level + (len(projects) > 1))
     name_width = max(
         (cell_len(display_text(change.file.destination.name)) for change in changes), default=0
     )
@@ -251,13 +266,22 @@ def _changed_tree(report: _Report, changes: Sequence[ChangedFile]) -> Tree:
             linked(old_name, current_path, style="dim")
         )
 
-    only_folder = None if len(by_folder) != 1 else next(iter(by_folder))
-    tree = new_tree(_changed_heading(report, count=len(changes), folder=only_folder))
-    for folder in sorted(by_folder):
-        branch = tree
+    only_folder = None if len(by_folder) != 1 else next(iter(by_folder))[1]
+    tree = new_tree(
+        _changed_heading(report, count=len(changes), projects=projects, folder=only_folder)
+    )
+    project_branches = (
+        {one.name: tree.add(linked(f"{one.name}/", one.path, style="bold")) for one in projects}
+        if len(projects) > 1
+        else {}
+    )
+    for project_name, folder in sorted(by_folder):
+        folder_changes = by_folder[project_name, folder]
+        branch = project_branches.get(project_name, tree)
         if has_folder_level:
-            branch = tree.add(linked(f"{folder_label(folder, report.project)}/", folder))
-        for change in by_folder[folder]:
+            label_text = folder_label(folder, folder_changes[0].file.plan.project)
+            branch = branch.add(linked(f"{label_text}/", folder))
+        for change in folder_changes:
             node = branch.add(label(change.file))
             for line in _change_notes(report, change):
                 node.add(Text(line, style="yellow" if report.kind.is_prediction else "dim"))
@@ -269,11 +293,19 @@ def _changed_tree(report: _Report, changes: Sequence[ChangedFile]) -> Tree:
 def _tied_folders(report: _Report, file: ResolvedFile) -> Text:
     """Name the folders that match equally, on one line when they fit."""
     folders = [choice.path for choice in file.plan.folders[: file.plan.tied_count]]
-    labels = [linked(f"{folder_label(folder, report.project)}/", folder) for folder in folders]
+    labels = [linked(f"{folder_label(folder, file.plan.project)}/", folder) for folder in folders]
     one_line = Text(COLUMN_GAP).join(labels)
     if one_line.cell_len <= report.console.width - 2 * LEVEL_WIDTH:
         return one_line
     return Text("\n").join(labels)
+
+
+def _left_reason(report: _Report, file: ResolvedFile, *, reason: LeftReason) -> str:
+    """Say why a file stays, with its project when the files of the run have different ones."""
+    message = LEFT_REASON_MESSAGES[reason].format(count=file.plan.tied_count)
+    if reason is LeftReason.NO_FOLDER and len(report.projects) > 1 and file.plan.project:
+        return f"{message} in {display_text(file.plan.project.name)}"
+    return message
 
 
 def _left_tree(report: _Report, left: Sequence[ResolvedFile]) -> Tree:
@@ -294,7 +326,7 @@ def _left_tree(report: _Report, left: Sequence[ResolvedFile]) -> Tree:
         files.append(
             ReportedFile(
                 name=reported_name(file.plan.source, console=report.console),
-                reason=LEFT_REASON_MESSAGES[reason].format(count=file.plan.tied_count),
+                reason=_left_reason(report, file, reason=reason),
                 detail=(_tied_folders(report, file) if reason is LeftReason.FOLDERS_TIED else None),
             )
         )
@@ -356,19 +388,18 @@ def _choose_folder_line(report: _Report, result: RunResult, *, plan: RunPlan) ->
     Returns:
         Text | None: The command, or None when no file is tied or no name can be shown exactly.
     """
-    if report.project is None:
+    tied = [file for file in result.left if file.decision.left is LeftReason.FOLDERS_TIED]
+    # Only a run with one project for every file leaves tied files
+    project = tied[0].plan.project if tied else None
+    if project is None:
         return None
-    paths = [
-        display_path(file.plan.source)
-        for file in result.left
-        if file.decision.left is LeftReason.FOLDERS_TIED
-    ]
+    paths = [display_path(file.plan.source) for file in tied]
     # A name with replaced characters would make a command that finds no file
     typable = [path for path in paths if display_text(str(path)) == str(path)]
     if not typable:
         return None
     command = "process" if plan.cleans else "sort"
-    words = ["neatfile", command, "-p", report.project.name, *report.planning_flags]
+    words = ["neatfile", command, "-p", project.name, *report.planning_flags]
     return Text(f"Choose a folder: {shell_command(words, paths=typable)}")
 
 
@@ -422,8 +453,7 @@ def print_result(
     report = _Report(
         console=console,
         symbols=symbols_for(console),
-        # Every file of a run has the same project
-        project=next((file.project for file in plan.files), None),
+        projects=_distinct_projects(plan.files),
         sorts=plan.sorts,
         kind=kind,
         explain=explain,

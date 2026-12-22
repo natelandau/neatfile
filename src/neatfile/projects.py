@@ -12,6 +12,9 @@ if TYPE_CHECKING:
 
 PROJECT_FOLDER_NOT_FOUND_MESSAGE = "The folder for project {name} was not found: {path}"
 PROJECT_PATH_NOT_FOLDER_MESSAGE = "The path of project {name} is not a folder: {path}"
+PROJECT_FOLDER_UNREACHABLE_MESSAGE = (
+    "The folder for project {name} cannot be opened: {path} ({reason})"
+)
 
 
 class UnusableProjectError(Exception):
@@ -38,7 +41,7 @@ def open_project(settings: Settings) -> Project:
         Project: The selected project. Its folders are scanned on first use.
 
     Raises:
-        UnusableProjectError: If the project's path is not an existing folder.
+        UnusableProjectError: If the project's path is not an existing folder, or cannot be checked.
         ValueError: If the settings select no project.
     """
     config = settings.config
@@ -47,16 +50,24 @@ def open_project(settings: Settings) -> Project:
         raise ValueError(msg)
 
     name = config.project.name
-    project = Project.from_config(project=config.project, strip_stopwords=config.strip_stopwords)
-    if not project.path.is_dir():
-        path = config.project.path.expanduser().absolute()
-        problem = (
-            PROJECT_PATH_NOT_FOLDER_MESSAGE
-            if project.path.exists()
-            else PROJECT_FOLDER_NOT_FOUND_MESSAGE
+    help_line = f"Fix path under [projects.{toml_key(name)}] in {settings.project_files[name]}"
+    try:
+        project = Project.from_config(
+            project=config.project, strip_stopwords=config.strip_stopwords
         )
+        is_folder = project.path.is_dir()
+        exists = is_folder or project.path.exists()
+    except (OSError, RuntimeError) as error:
+        # pathlib raises RuntimeError for the home folder of an unknown user and for a link loop
+        reason = (error.strerror if isinstance(error, OSError) else None) or error
         raise UnusableProjectError(
-            problem.format(name=name, path=path),
-            f"Fix path under [projects.{toml_key(name)}] in {settings.project_files[name]}",
-        )
+            PROJECT_FOLDER_UNREACHABLE_MESSAGE.format(
+                name=name, path=config.project.path, reason=reason
+            ),
+            help_line,
+        ) from error
+    if not is_folder:
+        path = config.project.path.expanduser().absolute()
+        problem = PROJECT_PATH_NOT_FOLDER_MESSAGE if exists else PROJECT_FOLDER_NOT_FOUND_MESSAGE
+        raise UnusableProjectError(problem.format(name=name, path=path), help_line)
     return project

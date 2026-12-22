@@ -49,7 +49,8 @@ class ListRow:
         name (str): The filename to show.
         note (str): More about the file, such as its folder, shown when there is room.
         status (str): Why the file does not change, shown at any width in place of the note.
-        needs_attention (bool): Whether to mark the row, because its name clashes with another file.
+        project (str): The project of the file, shown at any width before the note or status.
+        needs_attention (bool): Whether to mark the row, because a person must look closer at it.
         date_text (str): The date as written in the name, which stands out when it is there.
         is_date_uncertain (bool): Whether to mark the date as a guess.
         filter_names (tuple[str, ...]): The names the filter looks in. Empty means `name`.
@@ -61,6 +62,7 @@ class ListRow:
     name: str
     note: str
     status: str = ""
+    project: str = ""
     needs_attention: bool = False
     date_text: str = ""
     is_date_uncertain: bool = False

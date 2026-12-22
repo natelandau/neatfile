@@ -2,9 +2,18 @@
 
 import io
 
+import pytest
 from rich.console import Console
 
 from neatfile.views.text import UNICODE_SYMBOLS
+
+
+@pytest.fixture
+def inbox(tmp_path):
+    """Return the folder the planned files are in."""
+    folder = tmp_path / "inbox"
+    folder.mkdir()
+    return folder.resolve()
 
 
 def press_all(state, *keys: str):
@@ -13,6 +22,16 @@ def press_all(state, *keys: str):
     for key in keys:
         outcome = state.press(key)
     return outcome
+
+
+def type_text(state, text):
+    """Type text one character at a time."""
+    press_all(state, *("space" if character == " " else character for character in text))
+
+
+def erase_all(state):
+    """Empty a text field, from any cursor position."""
+    press_all(state, "end", *["backspace"] * 300)
 
 
 def draw(state, *, width=120, height=40):

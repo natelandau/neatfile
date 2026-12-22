@@ -8,6 +8,7 @@ from rich.console import Console
 
 from neatfile.features import ProjectListing
 from neatfile.review.project_picker import ProjectChoice, ProjectPicker
+from tests.review.conftest import press_all
 
 LISTINGS = (
     ProjectListing(name="home", path=Path("~/home")),
@@ -40,15 +41,34 @@ def test_last_entry_clears_the_project():
     assert picker.selected == ProjectChoice(None)
 
 
+@pytest.mark.parametrize("key", ["left", "right", "home", "end", "backspace", "delete"])
+def test_key_that_changes_no_text_keeps_the_selection(key):
+    """Verify a key that edits nothing never makes Enter choose another project."""
+    picker = ProjectPicker(LISTINGS, current="work")
+
+    picker.press(key)
+
+    assert picker.selected == ProjectChoice("work")
+
+
 @pytest.mark.parametrize(("text", "expected"), [("wo", ProjectChoice("work")), ("zzz", None)])
 def test_typing_narrows_the_projects(text, expected):
     """Verify typed letters leave only the projects whose names have them."""
     picker = ProjectPicker(LISTINGS, current="home")
 
-    for character in text:
-        picker.press(character)
+    press_all(picker, *text)
 
     assert picker.selected == expected
+
+
+def test_whole_name_wins_over_a_longer_name():
+    """Verify typing a project's full name selects it, also when an earlier name contains it."""
+    listings = tuple(ProjectListing(name=name, path=None) for name in ("homework", "work"))
+    picker = ProjectPicker(listings, current=None)
+
+    press_all(picker, *"work")
+
+    assert picker.selected == ProjectChoice("work")
 
 
 def test_project_name_prints_as_plain_text():

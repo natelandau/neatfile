@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from neatfile.config import (
+    ADD_DATE_FORMAT_HELP,
     NO_DATE_FORMAT_MESSAGE,
     UNREADABLE_DATE_MESSAGE,
     ConfigError,
@@ -49,6 +50,13 @@ class _OpenedProject:
     settings: Settings
     project: Project
     override_date: FoundDate | None
+
+
+def _unusable_project(name: str, problem: str, *help_lines: str) -> UnusableProjectError:
+    """Build the error for a project that exists but cannot work in this run."""
+    return UnusableProjectError(
+        UNUSABLE_PROJECT_MESSAGE.format(name=name, problem=problem), *help_lines
+    )
 
 
 class ProjectCatalog:
@@ -111,6 +119,7 @@ class ProjectCatalog:
             FilePlan: Everything planned for the file.
 
         Raises:
+            OSError: If the file cannot be read.
             UnusableProjectError: If the project cannot be used in this run.
         """
         opened = self._open(project_name)
@@ -157,34 +166,22 @@ class ProjectCatalog:
         try:
             settings = self._load_project_settings(name)
         except ConfigError as error:
-            raise UnusableProjectError(
-                UNUSABLE_PROJECT_MESSAGE.format(
-                    name=name,
-                    problem=describe_invalid_settings(error.errors, project_name=name),
-                ),
-                f"Fix it in {self._settings.project_files[name]}",
+            problem = describe_invalid_settings(error.errors, project_name=name)
+            raise _unusable_project(
+                name, problem, f"Fix it in {self._settings.project_files[name]}"
             ) from error
         project = open_project(settings)
 
         override_date: FoundDate | None = None
         if self._mode.cleans:
-            self._require_date_format(name, settings=settings)
+            flag = self._options.option_needing_date_format
+            if flag is not None and not settings.config.date_format:
+                raise _unusable_project(
+                    name, NO_DATE_FORMAT_MESSAGE.format(flag=flag), ADD_DATE_FORMAT_HELP
+                )
             override_date = parse_date_option(self._options.date, config=settings.config)
             if self._options.date is not None and override_date is None:
-                raise UnusableProjectError(
-                    UNUSABLE_PROJECT_MESSAGE.format(
-                        name=name, problem=UNREADABLE_DATE_MESSAGE.format(date=self._options.date)
-                    )
+                raise _unusable_project(
+                    name, UNREADABLE_DATE_MESSAGE.format(date=self._options.date)
                 )
         return _OpenedProject(settings=settings, project=project, override_date=override_date)
-
-    def _require_date_format(self, name: str, *, settings: Settings) -> None:
-        """Refuse a project in which a date option of this run would do nothing."""
-        flag = self._options.option_needing_date_format
-        if flag is not None and not settings.config.date_format:
-            raise UnusableProjectError(
-                UNUSABLE_PROJECT_MESSAGE.format(
-                    name=name, problem=NO_DATE_FORMAT_MESSAGE.format(flag=flag)
-                ),
-                "Add one to the command, such as -f %Y-%m-%d",
-            )

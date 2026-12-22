@@ -215,6 +215,7 @@ _PROJECT_KEYS = ("path", "depth", "type")
 # A label the sample configuration documents and nothing reads
 _PROJECT_LABEL_KEY = "name"
 NO_DATE_FORMAT_MESSAGE = "{flag} needs a date format."
+ADD_DATE_FORMAT_HELP = "Add one to the command, such as -f %Y-%m-%d"
 UNREADABLE_DATE_MESSAGE = "--date cannot be {date}."
 PROJECT_NOT_FOUND_MESSAGE = "There is no project named {project_name}."
 

@@ -25,7 +25,9 @@ from neatfile.views.text import (
 from .text_input import TextInput
 
 STAY_HERE_LABEL = "stay here"
+CHOOSE_PROJECT_MESSAGE = "No project, so this file stays as it is. Press p to choose one."
 PATH_NOT_FOUND_MESSAGE = "The path was not found"
+UNREADABLE_FILE_MESSAGE = "The file cannot be planned: {reason}"
 UNUSABLE_NAME_MESSAGE = "Type at least one letter or number"
 
 _PICKED_FOLDER_NOTE = "you picked it"
@@ -112,6 +114,26 @@ class TextDetails:
             yield _fields([(self.label, Text(display_text(self.value)))])
             yield ""
         yield Text(self.message)
+
+
+@dataclass(frozen=True)
+class LabeledLine:
+    """Show one labeled value on exactly one line, so the lines below it can be counted.
+
+    Attributes:
+        label (str): What the value is.
+        value (str): The value, shortened in the middle when it does not fit.
+    """
+
+    label: str
+    value: str
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        """Yield the line."""
+        value = shorten_middle(
+            display_text(self.value), _value_width(options), ellipsis=symbols_for(console).ellipsis
+        )
+        yield _fields([(self.label, Text(value))])
 
 
 @dataclass(frozen=True)
@@ -333,6 +355,26 @@ class FileDetails(SizedDetails):
                 Text(note),
             )
         return table
+
+
+@dataclass(frozen=True)
+class ProjectFileDetails(SizedDetails):
+    """Show the project of a file above its details, for a run in which files have different ones.
+
+    Attributes:
+        project (str): The project's name.
+        details (FileDetails): Everything else about the file.
+    """
+
+    project: str
+    details: FileDetails
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        """Yield the project when more than the essential lines fit, then the details."""
+        shows_project = self.rows > _ESSENTIAL_ROWS
+        if shows_project:
+            yield LabeledLine("Project", self.project)
+        yield replace(self.details, rows=self.rows - shows_project)
 
 
 @dataclass(frozen=True)

@@ -7,6 +7,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+from rich.cells import cell_len
 from rich.console import Console
 
 from neatfile.constants import ProjectType
@@ -110,9 +111,14 @@ def _render(
     show_changed: bool = True,
     encoding: str = "utf-8",
     links: bool = False,
+    sorts: bool = False,
 ) -> str:
-    """Print a result to a console of the given width and return what it wrote."""
-    result = _in_project(result, project=project, keep_backup=keep_backup)
+    """Print a result to a console of the given width and return what it wrote.
+
+    Files keep the projects they have when `sorts` is given instead of `project`.
+    """
+    if not sorts:
+        result = _in_project(result, project=project, keep_backup=keep_backup)
     files = (*(change.file.plan for change in result.changed), *(left.plan for left in result.left))
     if not files:
         files = tuple(
@@ -127,7 +133,11 @@ def _render(
     print_result(
         result,
         plan=RunPlan(
-            files=files, not_found=(), ignored_count=0, sorts=project is not None, cleans=cleans
+            files=files,
+            not_found=(),
+            ignored_count=0,
+            sorts=sorts or project is not None,
+            cleans=cleans,
         ),
         console=console,
         kind=kind,
@@ -537,3 +547,105 @@ def test_replacing_a_file_says_whether_a_backup_is_kept(tmp_path):
     assert reason_lines(_with_backup(file, keep_backup=True)) != reason_lines(
         _with_backup(file, keep_backup=False)
     )
+
+
+def _in_two_projects(project: Project, *, first_name: str = "home") -> RunResult:
+    """Return a result with one file in each of two projects, both in a folder named Finance."""
+    first = Project(
+        name=first_name,
+        path=project.path.parent / "first",
+        depth=3,
+        project_type=ProjectType.FOLDER,
+        strip_stopwords=False,
+    )
+    projects = (project, first)
+    results = [
+        _in_project(
+            _changed(_resolved(Path(f"/x/{one.name}.txt"), one.path / "Finance" / f"{number}.txt")),
+            project=one,
+        )
+        for number, one in enumerate(projects)
+    ]
+    return _changed(*(result.changed[0].file for result in results))
+
+
+def test_summary_groups_files_by_project(project):
+    """Verify each file is below its own project, also when both have a folder of one name."""
+    lines = _render(_in_two_projects(project), sorts=True).splitlines()
+
+    places = [
+        next(place for place, line in enumerate(lines) if text in line)
+        for text in ("home/", "1.txt", "work/", "0.txt")
+    ]
+    assert places == sorted(places)
+    assert sum("Finance/" in line for line in lines) == 2
+
+
+@pytest.mark.parametrize("width", [40, 80])
+def test_summary_of_two_projects_fits_the_width(project, width):
+    """Verify the level for the project leaves less room for the names below it."""
+    result = _in_two_projects(project)
+    long_named = _resolved(Path("/x") / f"{'old name ' * 20}.txt", project.path / "Finance/new.txt")
+    moved = _in_project(_changed(long_named), project=project)
+    result = replace(result, changed=(*result.changed, *moved.changed))
+
+    output = _render(result, sorts=True, width=width)
+
+    assert all(cell_len(line) <= width for line in output.splitlines())
+    assert "new.txt" in output
+
+
+def test_summary_of_one_project_has_no_project_level(tmp_path, project):
+    """Verify a file left without a project changes nothing about the tree of the others."""
+    result = _in_project(
+        _changed(
+            _resolved(tmp_path / "a.txt", project.path / "Finance/b.txt"),
+            _resolved(tmp_path / "c.txt", project.path / "Meetings/d.txt"),
+        ),
+        project=project,
+    )
+    left = _resolved(tmp_path / "e.txt", tmp_path / "e.txt", left=LeftReason.NO_PROJECT)
+
+    alone = _render(result, sorts=True)
+    with_left = _render(replace(result, left=(left,)), sorts=True)
+
+    assert with_left.startswith(alone)
+    assert LEFT_REASON_MESSAGES[LeftReason.NO_PROJECT] in with_left
+
+
+def test_unmatched_file_names_its_project_when_a_run_has_several(tmp_path, project):
+    """Verify a person sees in which of the projects no folder matched."""
+    unmatched = _in_project(
+        RunResult(
+            changed=(),
+            left=(
+                _resolved(
+                    tmp_path / "unmatched.pdf",
+                    tmp_path / "unmatched.pdf",
+                    left=LeftReason.NO_FOLDER,
+                ),
+            ),
+            failed=(),
+        ),
+        project=project,
+    )
+
+    output = _render(replace(_in_two_projects(project), left=unmatched.left), sorts=True, width=400)
+
+    assert project.name in next(line for line in output.splitlines() if "unmatched.pdf" in line)
+
+
+def test_project_name_prints_as_plain_text(project):
+    """Verify a project name that looks like markup is shown as it is."""
+    assert "[red]x/" in _render(_in_two_projects(project, first_name="[red]x"), sorts=True)
+
+
+def test_dry_run_that_files_nothing_names_the_project(tmp_path, project):
+    """Verify a person sees which project had no folder for any file."""
+    left = _resolved(tmp_path / "a.txt", tmp_path / "a.txt", left=LeftReason.NO_FOLDER)
+
+    output = _render(
+        RunResult(changed=(), left=(left,), failed=()), project=project, kind=ReportKind.DRY_RUN
+    )
+
+    assert f"in {project.name}" in output.splitlines()[0]

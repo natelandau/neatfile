@@ -21,9 +21,11 @@ from neatfile.constants import Mode
 from neatfile.features import (
     JournalReadError,
     JournalWriteError,
+    ProjectCatalog,
     RunRecorder,
     apply_changes,
     build_run_plan,
+    build_unassigned_plan,
     journal_path,
     new_run_id,
     planned_result,
@@ -163,9 +165,7 @@ def _stop_when_nothing_was_found(plan: RunPlan, *, mode: Mode, options: RunOptio
     raise cappa.Exit(code=1)
 
 
-def _explain_changes(
-    settings: Settings, options: RunOptions
-) -> Callable[[FilePlan], ChangeExplainer]:
+def _explain_changes(settings: Settings, options: RunOptions) -> ChangeExplainer:
     """Describe the case setting in the words the user would use for where it came from.
 
     Args:
@@ -173,12 +173,10 @@ def _explain_changes(
         options (RunOptions): The CLI-only values for this run.
 
     Returns:
-        Callable[[FilePlan], ChangeExplainer]: Returns the case a file's name gets and where that
-            choice was made.
+        ChangeExplainer: The case names get and where that choice was made.
     """
     if options.date_only:
-        unchanged = ChangeExplainer(case="unchanged", case_source="--date-only")
-        return lambda _file: unchanged
+        return ChangeExplainer(case="unchanged", case_source="--date-only")
     origin = settings.origins["transform_case"][0]
     file_descriptions = {
         str(constants.USER_CONFIG_PATH): "your settings",
@@ -192,8 +190,66 @@ def _explain_changes(
         case_source = file_descriptions.get(origin.name, origin.name)
     else:
         case_source = origin.name
-    explainer = ChangeExplainer(case=settings.config.transform_case.value, case_source=case_source)
-    return lambda _file: explainer
+    return ChangeExplainer(case=settings.config.transform_case.value, case_source=case_source)
+
+
+def _explain_by_project(
+    *, settings: Settings, options: RunOptions, catalog: ProjectCatalog | None
+) -> Callable[[FilePlan], ChangeExplainer]:
+    """Return what explains a file's name, with the settings of the file's own project."""
+
+    def explain(file: FilePlan) -> ChangeExplainer:
+        if catalog is None or file.project is None:
+            return _explain_changes(settings, options)
+        return _explain_changes(catalog.settings_for(file.project.name), options)
+
+    return explain
+
+
+def can_choose_projects(*, settings: Settings, options: RunOptions) -> bool:
+    """Report whether a person can choose a project for each file, so a run can start without one.
+
+    Args:
+        settings (Settings): The settings for this run.
+        options (RunOptions): The CLI-only values for this run.
+
+    Returns:
+        bool: True when a project is configured and the review screen can open.
+    """
+    if not settings.project_files or options.dry_run:
+        return False
+    return choose_review(detect_terminal(), yes=options.yes) is ReviewMethod.SCREEN
+
+
+def _plan_run(
+    *,
+    mode: Mode,
+    config: Config,
+    options: RunOptions,
+    project: Project | None,
+    catalog: ProjectCatalog | None,
+) -> RunPlan:
+    """Plan every file, or only list the files once it is sure that projects can be chosen for them.
+
+    Raises:
+        cappa.Exit: If no project can be used, or the similarity model cannot be downloaded.
+    """
+    if catalog is None:
+        return build_run_plan(mode=mode, config=config, options=options, project=project)
+
+    plan = build_unassigned_plan(config=config, options=options, cleans=mode.cleans)
+    if not plan.files:
+        return plan
+    if problems := catalog.find_problems():
+        for error in problems:
+            print_error(error.problem, *error.help_lines)
+        raise cappa.Exit(code=1)
+
+    # The progress of a download cannot show once the screen is open
+    from neatfile.utils.model_download import ensure_model  # noqa: PLC0415
+
+    ensure_model()
+    return plan
 
 
 def _apply_and_record(
@@ -254,6 +310,7 @@ def _run_files(
     settings: Settings,
     options: RunOptions,
     project: Project | None,
+    catalog: ProjectCatalog | None,
     terminal: Terminal,
 ) -> int:
     """Plan, review, apply, and report one run.
@@ -263,18 +320,22 @@ def _run_files(
         settings (Settings): The settings for this run.
         options (RunOptions): The CLI-only values for this run.
         project (Project | None): The project files are sorted into, if any.
+        catalog (ProjectCatalog | None): The projects to choose from for each file, if the run has
+            no project.
         terminal (Terminal): What the terminal can show and read.
 
     Returns:
         int: The exit code.
 
     Raises:
-        cappa.Exit: If no file was found, a terminal has no keyboard to approve the changes, or
+        cappa.Exit: If no file was found, no project can be used, a terminal has no keyboard to approve the changes, or
             the run stopped before or during the moves.
     """
     config = settings.config
     try:
-        plan = build_run_plan(mode=mode, config=config, options=options, project=project)
+        plan = _plan_run(
+            mode=mode, config=config, options=options, project=project, catalog=catalog
+        )
     except KeyboardInterrupt:
         raise _stop_without_changes() from None
     _stop_when_nothing_was_found(plan, mode=mode, options=options)
@@ -285,10 +346,14 @@ def _run_files(
     decisions = starting_decisions(plan, attended=attended)
     files = resolve_files(plan.files, decisions)
     has_detail = mode.cleans and pp.get_default().verbosity >= 1
-    explain = _explain_changes(settings, options) if has_detail else None
+    explain = (
+        _explain_by_project(settings=settings, options=options, catalog=catalog)
+        if has_detail
+        else None
+    )
 
     has_changes = any(file.changes for file in files)
-    needs_approval = has_changes or any(file.needs_folder or file.tied_count for file in plan.files)
+    needs_approval = has_changes or any(not file.included or file.plan.tied_count for file in files)
     # Only a script, whose output is not a terminal, changes files without being asked
     if review is ReviewMethod.NOBODY and terminal.output_is_terminal and needs_approval:
         print_error(CONFIRMATION_NO_INPUT_MESSAGE)
@@ -297,9 +362,9 @@ def _run_files(
         # Only a run that opens the screen pays for loading it
         from neatfile.review import ReviewState  # noqa: PLC0415
 
-        state = ReviewState(plan)
+        state = ReviewState(plan, catalog=catalog)
         approve_on_screen(state)
-        files = state.files
+        plan, files = state.plan, state.files
     elif review is ReviewMethod.QUESTION and has_changes:
         print_result(
             planned_result(files, not_found=plan.not_found),
@@ -350,7 +415,12 @@ def _run_files(
 
 
 def execute_command(
-    *, mode: Mode, settings: Settings, options: RunOptions, project: Project | None
+    *,
+    mode: Mode,
+    settings: Settings,
+    options: RunOptions,
+    project: Project | None,
+    catalog: ProjectCatalog | None = None,
 ) -> None:
     """Clean, sort, or clean and sort the files named on the command line, then report every file.
 
@@ -361,7 +431,10 @@ def execute_command(
         mode (Mode): Which steps to run on each file.
         settings (Settings): The settings for this run.
         options (RunOptions): The CLI-only values for this run.
-        project (Project | None): The project files are sorted into. Required for `Mode.SORT` and `Mode.PROCESS`.
+        project (Project | None): The project files are sorted into. `Mode.SORT` and
+            `Mode.PROCESS` need it or `catalog`.
+        catalog (ProjectCatalog | None): The projects a person chooses from for each file, when
+            `can_choose_projects` allows it.
 
     Raises:
         cappa.Exit: Always, once processing ends. The code is non-zero when a file failed, was not
@@ -375,6 +448,7 @@ def execute_command(
             settings=settings,
             options=options,
             project=project,
+            catalog=catalog,
             terminal=terminal,
         )
     raise cappa.Exit(code=exit_code)

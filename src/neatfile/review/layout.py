@@ -213,6 +213,17 @@ class _TwoPanes:
         return shown.translate(_ASCII_REPLACEMENTS) if console.options.ascii_only else shown
 
 
+def _project_note(project: str, *, place: str, width: int, symbols: Symbols) -> str:
+    """Return a project with a place in it, each shortened so both can be recognized."""
+    project = display_text(project)
+    if not place:
+        return shorten_middle(project, width, ellipsis=symbols.ellipsis)
+    divider = f" {symbols.selected} "
+    project = shorten_middle(project, width // 2, ellipsis=symbols.ellipsis)
+    place_width = max(width - cell_len(project) - cell_len(divider), 0)
+    return f"{project}{divider}{shorten_middle(place, place_width, ellipsis=symbols.ellipsis)}"
+
+
 def _entry_text(
     entry: ListRow | str,
     *,
@@ -236,6 +247,10 @@ def _entry_text(
     # The last cell stays empty beside the border
     content_width = max(width - line.cell_len - 1, 0)
     note = display_text(entry.status or (entry.note if shows_notes else ""))
+    if entry.project:
+        # The filename matters most, so a long project name never takes more than half of the row
+        most_cells = content_width // (3 if shows_notes else 2)
+        note = _project_note(entry.project, place=note, width=most_cells, symbols=symbols)
     note_width = content_width // 3 if shows_notes else cell_len(note)
     # A row without a note gives its whole line to the name
     name_width = content_width - note_width - _COLUMN_GAP if note else content_width

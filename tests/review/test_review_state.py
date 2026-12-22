@@ -43,7 +43,16 @@ from neatfile.review.review_labels import (
 from neatfile.review.search_list import MAX_SHOWN_ENTRIES
 from neatfile.views.results import LEFT_REASON_MESSAGES, NUMBERED_MESSAGE
 from neatfile.views.text import UNICODE_SYMBOLS
-from tests.review.conftest import draw, group_of, key_line, list_pane, press_all, selected_line
+from tests.review.conftest import (
+    draw,
+    erase_all,
+    group_of,
+    key_line,
+    list_pane,
+    press_all,
+    selected_line,
+    type_text,
+)
 from tests.review.key_press_work import MAX_CALLS_PER_ADDED_FILE, calls_per_added_file, count_calls
 
 FOLDERS = [
@@ -67,14 +76,6 @@ def project(tmp_path):
     return Project(
         name="work", path=root, depth=3, project_type=ProjectType.FOLDER, strip_stopwords=True
     )
-
-
-@pytest.fixture
-def inbox(tmp_path):
-    """Return the folder the planned files are in."""
-    folder = tmp_path / "inbox"
-    folder.mkdir()
-    return folder.resolve()
 
 
 @pytest.fixture
@@ -119,16 +120,6 @@ def review(project):
         )
 
     return _review
-
-
-def type_text(state, text):
-    """Type text one character at a time."""
-    press_all(state, *("space" if character == " " else character for character in text))
-
-
-def erase_all(state):
-    """Empty a text field, from any cursor position."""
-    press_all(state, "end", *["backspace"] * 300)
 
 
 def details(state):

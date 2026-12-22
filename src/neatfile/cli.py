@@ -19,6 +19,7 @@ from rich.traceback import install
 
 from neatfile import constants
 from neatfile.config import (
+    ADD_DATE_FORMAT_HELP,
     NO_DATE_FORMAT_MESSAGE,
     UNREADABLE_DATE_MESSAGE,
     Config,
@@ -52,6 +53,7 @@ from neatfile.views.settings import print_settings
 from neatfile.views.text import symbols_for
 
 if TYPE_CHECKING:
+    from neatfile.features import ProjectCatalog
     from neatfile.models import Project
 
 STOPPED_MESSAGE = "Stopped"
@@ -105,8 +107,7 @@ def build_settings(neatfile: NeatFile) -> Settings:
         cappa.Exit: If any setting is invalid or the selected project is not found.
     """
     command = neatfile.command
-    flag_values = command.setting_flags() if isinstance(command, _FileArguments) else {}
-    cli_overrides = {key: value for key, value in flag_values.items() if value is not None}
+    cli_overrides = command.cli_overrides() if isinstance(command, _FileArguments) else {}
 
     try:
         settings = load_settings(
@@ -217,7 +218,7 @@ def _require_date_format(config: Config, options: RunOptions) -> None:
     if flag is not None and not config.date_format:
         print_error(
             NO_DATE_FORMAT_MESSAGE.format(flag=flag),
-            "Add one to the command, such as -f %Y-%m-%d",
+            ADD_DATE_FORMAT_HELP,
             f"To use it every time, set date_format in {constants.USER_CONFIG_PATH}",
         )
         raise cappa.Exit(code=1)
@@ -358,6 +359,14 @@ class _FileArguments:
             dict[str, object]: The raw flag values.
         """
         return {"overwrite_existing": self.overwrite or None}
+
+    def cli_overrides(self) -> dict[str, object]:
+        """Return the settings given on the command line, to load settings with these applied last.
+
+        Returns:
+            dict[str, object]: The raw values by setting name.
+        """
+        return {key: value for key, value in self.setting_flags().items() if value is not None}
 
     def planning_flags(self) -> list[str]:
         """Write the given flags that change what the run plans, to repeat them in a command.
@@ -555,6 +564,56 @@ class ConfigCommand:
         )
 
 
+def _open_catalog(
+    arguments: _FileArguments, *, mode: Mode, settings: Settings, options: RunOptions
+) -> ProjectCatalog:
+    """Offer every configured project, each loaded with the flags of this run when it is chosen."""
+    from neatfile.features import ProjectCatalog  # noqa: PLC0415
+
+    def load_project_settings(name: str) -> Settings:
+        project_settings = load_settings(project_name=name, cli_overrides=arguments.cli_overrides())
+        # The run already warned about the settings outside of the projects
+        print_misspelled_settings(
+            [one for one in project_settings.misspelled if one not in settings.misspelled]
+        )
+        return project_settings
+
+    return ProjectCatalog(
+        settings=settings, load_project_settings=load_project_settings, options=options, mode=mode
+    )
+
+
+def _sort_files(
+    arguments: _FileArguments, *, mode: Mode, settings: Settings, options: RunOptions
+) -> None:
+    """Sort files into the selected project, or let a person choose one for each file.
+
+    Args:
+        arguments (_FileArguments): The parsed arguments of the command.
+        mode (Mode): Which steps to run on each file.
+        settings (Settings): The settings for this run.
+        options (RunOptions): The CLI-only values for this run.
+
+    Raises:
+        cappa.Exit: Always, once the run ends or cannot start.
+    """
+    # Only a command that changes files pays for loading what changes them
+    from neatfile.commands import can_choose_projects, execute_command  # noqa: PLC0415
+
+    project: Project | None = None
+    catalog: ProjectCatalog | None = None
+    if mode.cleans:
+        _require_readable_date(config=settings.config, options=options)
+    if settings.config.project is None and can_choose_projects(settings=settings, options=options):
+        # The date format can come from a project, so it is checked when one is chosen
+        catalog = _open_catalog(arguments, mode=mode, settings=settings, options=options)
+    else:
+        if mode.cleans:
+            _require_date_format(config=settings.config, options=options)
+        project = _require_project(settings, command_name=mode.value, options=options)
+    execute_command(mode=mode, settings=settings, options=options, project=project, catalog=catalog)
+
+
 @command(name="process", help="Clean up names, then file them")
 # A subclass of a dataclass needs its own decorator, or cappa skips the fields it adds
 @dataclass
@@ -576,13 +635,8 @@ class ProcessCommand(_CleanArguments):
         settings: Annotated[Settings, Dep(build_settings)],
         options: Annotated[RunOptions, Dep(build_run_options)],
     ) -> None:
-        """Clean the names of the given files, sort them into the selected project, and apply the changes."""
-        _require_usable_date(config=settings.config, options=options)
-        project = _require_project(settings, command_name="process", options=options)
-        # Only a command that changes files pays for loading what changes them
-        from neatfile.commands import execute_command  # noqa: PLC0415
-
-        execute_command(mode=Mode.PROCESS, settings=settings, options=options, project=project)
+        """Clean the names of the given files, sort them into the selected project or the ones chosen on the screen, and apply the changes."""
+        _sort_files(self, mode=Mode.PROCESS, settings=settings, options=options)
 
 
 @command(name="sort", help="File into a project's folders, names unchanged")
@@ -606,12 +660,8 @@ class SortCommand(_FileArguments):
         settings: Annotated[Settings, Dep(build_settings)],
         options: Annotated[RunOptions, Dep(build_run_options)],
     ) -> None:
-        """Sort the given files into the selected project and apply the changes."""
-        project = _require_project(settings, command_name="sort", options=options)
-        # Only a command that changes files pays for loading what changes them
-        from neatfile.commands import execute_command  # noqa: PLC0415
-
-        execute_command(mode=Mode.SORT, settings=settings, options=options, project=project)
+        """Sort the given files into the selected project or the ones chosen on the screen, and apply the changes."""
+        _sort_files(self, mode=Mode.SORT, settings=settings, options=options)
 
 
 @command(name="tree", help="Show a project's folders")

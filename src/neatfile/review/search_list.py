@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from rich.console import Console, ConsoleOptions, RenderResult
 from rich.text import Text
 
+from neatfile.utils.paths import shorten_home
 from neatfile.utils.strings import comparable_text
 from neatfile.utils.text import display_text
 from neatfile.views.text import shorten_middle, symbols_for
@@ -94,19 +95,24 @@ class SearchList[T]:
             key (str): A key name, or the typed character itself.
         """
         self.error = None
+        previous_text = self._typed.text
         step = list_step(key, page=self._shown_count)
         if step is not None:
             self._place = max(min(self._place + step, len(self._found) - 1), 0)
-        elif self._typed.press(key):
+        elif self._typed.press(key) and self._typed.text != previous_text:
             self._find()
 
     def _find(self) -> None:
-        """Find the entries whose label has every typed word, those named by the words first."""
+        """Find the entries whose label has every typed word, those named by the words first.
+
+        Among entries that match equally well, one whose whole name was typed comes first.
+        """
         words = comparable_text(self._typed.text).split()
 
-        def rank(entry: SearchEntry[T]) -> tuple[int, int]:
+        def rank(entry: SearchEntry[T]) -> tuple[int, int, bool]:
             unnamed_count = sum(word not in entry.searched_name for word in words)
-            return unnamed_count, entry.depth if words else 0
+            is_whole_name = entry.searched_name.split() == words
+            return unnamed_count, entry.depth if words else 0, not is_whole_name
 
         # Sorting keeps the given order between entries of one rank
         self._found = sorted(
@@ -120,14 +126,17 @@ class SearchList[T]:
         self._place = 0
 
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
-        """Yield the typed words, then as many entries as fit, one line each, then the error."""
+        """Yield the typed words, then the error, then as many entries as fit, one line each."""
         symbols = symbols_for(console)
         typed = Text.assemble(
             (f"{self._field_label:<{_FIELD_WIDTH}}", "dim"),
             self._typed.with_cursor(),
             overflow="fold",
         )
-        error = None if self.error is None else Text(display_text(self.error), style="red")
+        error = None
+        if self.error is not None:
+            lines = (display_text(shorten_home(line)) for line in self.error.splitlines())
+            error = Text("\n".join(lines), style="red")
         used_rows = len(console.render_lines(typed, options))
         if error is not None:
             used_rows += len(console.render_lines(error, options))
@@ -144,6 +153,9 @@ class SearchList[T]:
             line_count=len(self._found),
         )
         yield typed
+        # Above the entries, so a small screen cuts those and not the problem
+        if error is not None:
+            yield error
 
         if not self._found:
             yield Text(self._nothing_found_message, style="yellow")
@@ -173,5 +185,3 @@ class SearchList[T]:
         ]
         if hidden and self._shown_count < room:
             yield Text(f"  {symbols.ellipsis} {', '.join(hidden)}", style="dim")
-        if error is not None:
-            yield error

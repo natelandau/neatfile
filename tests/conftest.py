@@ -10,7 +10,9 @@ import pytest
 from nclutils import pp
 
 from neatfile import constants
-from neatfile.config import Config, load_settings
+from neatfile.config import Config, RunOptions, Settings, load_settings
+from neatfile.constants import Mode
+from neatfile.features import ProjectCatalog
 from neatfile.review import ScreenModel, ScreenOutcome
 from neatfile.views.terminal import Terminal
 
@@ -18,6 +20,19 @@ from neatfile.views.terminal import Terminal
 os.environ.setdefault(
     "NEATFILE_MODEL_DIR", str(Path(__file__).resolve().parent.parent / ".cache" / "models")
 )
+
+
+WORK_SETTINGS = {
+    "separator": "underscore",
+    "date_format": "%Y-%m-%d",
+    "transform_case": "lower",
+}
+HOME_SETTINGS = {
+    "separator": "dash",
+    "date_format": "",
+    "transform_case": "lower",
+    "overwrite_existing": True,
+}
 
 
 def load_config(
@@ -308,3 +323,63 @@ def press_on_screen(
         return opened
 
     return _press_on_screen
+
+
+@pytest.fixture
+def project_roots(tmp_path: Path) -> dict[str, Path]:
+    """Return the folders of the projects `home` and `work`, which each have a Budget folder."""
+    roots = {name: tmp_path / name for name in ("home", "work")}
+    for root in roots.values():
+        (root / "Budget").mkdir(parents=True)
+    return roots
+
+
+@pytest.fixture
+def write_projects(
+    project_roots: dict[str, Path], render_project_section: Callable[..., str]
+) -> Callable[..., None]:
+    """Return a function that configures `home`, `work`, and any further projects as text."""
+
+    def _write(*sections: str, names: tuple[str, ...] = ("home", "work")) -> None:
+        settings = {"home": HOME_SETTINGS, "work": WORK_SETTINGS}
+        constants.DEV_CONFIG_PATH.write_text(
+            "".join(
+                [
+                    *(
+                        render_project_section(
+                            name, path=project_roots[name], settings=settings[name]
+                        )
+                        for name in names
+                    ),
+                    *sections,
+                ]
+            )
+        )
+
+    return _write
+
+
+@pytest.fixture
+def open_catalog() -> Callable[..., ProjectCatalog]:
+    """Return a function that opens a catalog over the configured projects."""
+
+    def _open(
+        *,
+        options: RunOptions | None = None,
+        mode: Mode = Mode.PROCESS,
+        cli_overrides: dict[str, object] | None = None,
+        loaded: list[str] | None = None,
+    ) -> ProjectCatalog:
+        def load(name: str) -> Settings:
+            if loaded is not None:
+                loaded.append(name)
+            return load_settings(project_name=name, cli_overrides=cli_overrides)
+
+        return ProjectCatalog(
+            settings=load_settings(cli_overrides=cli_overrides),
+            load_project_settings=load,
+            options=options or RunOptions(),
+            mode=mode,
+        )
+
+    return _open
