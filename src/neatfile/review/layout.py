@@ -1,6 +1,7 @@
 """Fit a list of files, the details of one, and the keys on one screen."""
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from rich.cells import cell_len
@@ -32,6 +33,13 @@ _LIST_WIDTH_PERCENT = 55
 # Narrower panes give the whole line to the name
 _MIN_WIDTH_FOR_NOTES = 72
 _COLUMN_GAP = 2
+_NARROW_PLACE_WIDTH = 9
+_MIN_PLACE_WIDTH = 12
+_MAX_PLACE_WIDTH = 28
+# Fewer lines than this are better used for files than for the titles of the columns
+_MIN_LINES_FOR_TITLES = 4
+# A selection mark, a circle, an attention mark, and the spaces around them
+_ROW_MARKS_WIDTH = 6
 # A corner, a line, and a space on each side of a pane's title
 _TITLE_MARGIN = 6
 _HINT_GAP = re.compile(r" {2,}")
@@ -50,7 +58,43 @@ _ASCII_REPLACEMENTS = str.maketrans(
     }
 )
 
+CURRENT_NAME_TITLE = "Original"
+NEW_NAME_TITLE = "New name"
+
 type _Line = list[Segment]
+
+
+@dataclass(frozen=True)
+class ListColumns:
+    """Ask for a list that shows the current and the new name of each file in columns.
+
+    Attributes:
+        place_title (str): The heading of the last column, which holds each row's note or status.
+        is_place_narrow (bool): Whether that column only ever holds one short word.
+    """
+
+    place_title: str
+    is_place_narrow: bool = False
+
+
+@dataclass(frozen=True)
+class _ColumnWidths:
+    """Hold how many cells each column of the list has. A width of 0 leaves the column out."""
+
+    name: int
+    new_name: int
+    place: int
+
+    @classmethod
+    def fit(cls, width: int, *, columns: ListColumns, has_new_names: bool) -> "_ColumnWidths":
+        """Divide a row, giving most of it to the names."""
+        place = _NARROW_PLACE_WIDTH
+        if not columns.is_place_narrow:
+            place = min(max(width // 4, _MIN_PLACE_WIDTH), _MAX_PLACE_WIDTH)
+        gaps = _COLUMN_GAP * (2 if has_new_names else 1)
+        names = max(width - place - gaps, 0)
+        name = names // 2 if has_new_names else names
+        return cls(name=name, new_name=names - name if has_new_names else 0, place=place)
 
 
 def _fitting_hints(keys: str, width: int, *, ellipsis: str) -> str:
@@ -75,11 +119,12 @@ class _TwoPanes:
     keys: str
     width: int
     height: int
+    columns: ListColumns | None
 
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
         """Yield the panes, then the key line."""
         body_height = max(self.height - 1, 0)
-        if self.width >= SIDE_BY_SIDE_COLUMNS:
+        if self.columns is None and self.width >= SIDE_BY_SIDE_COLUMNS:
             body = self._side_by_side(console=console, options=options, height=body_height)
         else:
             body = self._stacked(console=console, options=options, height=body_height)
@@ -110,7 +155,7 @@ class _TwoPanes:
     def _stacked(self, *, console: Console, options: ConsoleOptions, height: int) -> list[_Line]:
         """Return the files with their details below them."""
         content = self._details_lines(console=console, options=options, width=self.width)
-        shown_rows = min(len(content), details_rows(width=self.width, height=self.height))
+        shown_rows = min(len(content), self._most_details_rows())
         details_height = shown_rows + _BORDER_SIZE
         if not shown_rows:
             return self._list_pane(
@@ -132,6 +177,12 @@ class _TwoPanes:
             ),
         ]
 
+    def _most_details_rows(self) -> int:
+        """Count the lines of details that fit on this screen."""
+        return details_rows(
+            width=self.width, height=self.height, is_always_below=self.columns is not None
+        )
+
     def _list_pane(
         self, *, console: Console, options: ConsoleOptions, width: int, height: int
     ) -> list[_Line]:
@@ -139,20 +190,32 @@ class _TwoPanes:
         symbols = symbols_for(console)
         content_width = max(width - _BORDER_SIZE, 0)
         shows_notes = width >= _MIN_WIDTH_FOR_NOTES
-        content = [
-            Segment.adjust_line_length(
-                list(
-                    _entry_text(
-                        entry,
-                        width=content_width,
-                        selected=self.files.selected,
-                        shows_notes=shows_notes,
-                        symbols=symbols,
-                    ).render(console)
-                ),
-                content_width,
+        line_count = height - _BORDER_SIZE
+        widths: _ColumnWidths | None = None
+        texts: list[Text] = []
+        if self.columns is not None:
+            widths = _ColumnWidths.fit(
+                # The last cell stays empty beside the border
+                max(content_width - _ROW_MARKS_WIDTH - 1, 0),
+                columns=self.columns,
+                has_new_names=self.files.has_new_names,
             )
-            for entry in self.files.visible(height - _BORDER_SIZE)
+            if line_count >= _MIN_LINES_FOR_TITLES:
+                line_count -= 1
+                texts.append(_column_titles(self.columns, widths=widths, symbols=symbols))
+        texts.extend(
+            _entry_text(
+                entry,
+                width=content_width,
+                selected=self.files.selected,
+                shows_notes=shows_notes,
+                widths=widths,
+                symbols=symbols,
+            )
+            for entry in self.files.visible(line_count)
+        )
+        content = [
+            Segment.adjust_line_length(list(text.render(console)), content_width) for text in texts
         ]
         place, count = self.files.position
         return _pane(
@@ -224,12 +287,104 @@ def _project_note(project: str, *, place: str, width: int, symbols: Symbols) -> 
     return f"{project}{divider}{shorten_middle(place, place_width, ellipsis=symbols.ellipsis)}"
 
 
+def _shown_name(entry: ListRow, name: str, *, width: int, symbols: Symbols) -> Text:
+    """Return a filename that fits, with the date of the file standing out in it."""
+    return shorten_styled(
+        name_with_date(
+            name,
+            date_text=entry.date_text,
+            uncertain_mark="~" if entry.is_date_uncertain else "",
+        ),
+        width,
+        ellipsis=symbols.ellipsis,
+    )
+
+
+def _name_and_note(entry: ListRow, *, width: int, shows_notes: bool, symbols: Symbols) -> Text:
+    """Return the name of a file with its note or status beside it."""
+    note = display_text(entry.status or (entry.note if shows_notes else ""))
+    note_width = width // 3 if shows_notes else cell_len(note)
+    # A row without a note gives its whole line to the name
+    name_width = width - note_width - _COLUMN_GAP if note else width
+
+    line = _shown_name(entry, entry.name, width=name_width, symbols=symbols)
+    if not entry.included:
+        line.stylize("dim")
+    if note:
+        line.append(" " * (name_width - line.cell_len + _COLUMN_GAP))
+        line.append(shorten_middle(note, note_width, ellipsis=symbols.ellipsis), style="dim")
+    return line
+
+
+def _in_columns(cells: Sequence[tuple[Text, int]]) -> Text:
+    """Join cells that fit their widths, leaving out columns without a width."""
+    line = Text()
+    for cell, width in cells:
+        if not width:
+            continue
+        if line.cell_len:
+            line.append(" " * _COLUMN_GAP)
+        line.append_text(cell)
+        line.append(" " * (width - cell.cell_len))
+    return line
+
+
+def _column_titles(columns: ListColumns, *, widths: _ColumnWidths, symbols: Symbols) -> Text:
+    """Return the line that names the columns."""
+    titles = (
+        (CURRENT_NAME_TITLE, widths.name),
+        (NEW_NAME_TITLE, widths.new_name),
+        (columns.place_title, widths.place),
+    )
+    line = Text(" " * _ROW_MARKS_WIDTH, style="bold")
+    return line.append_text(
+        _in_columns(
+            [
+                (Text(shorten_middle(title, width, ellipsis=symbols.ellipsis)), width)
+                for title, width in titles
+            ]
+        )
+    )
+
+
+def _cells(entry: ListRow, *, widths: _ColumnWidths, symbols: Symbols) -> Text:
+    """Return the names of a file and where it goes, each in its own column."""
+    place = display_text(entry.status or entry.note)
+    if not (entry.new_name or entry.project or place):
+        # A path that was not found has nothing else to show
+        name_width = widths.name + widths.new_name + widths.place + _COLUMN_GAP
+        return _shown_name(entry, entry.name, width=name_width, symbols=symbols)
+
+    # The name the file will have stands out, and the other one is dim
+    if entry.is_renamed:
+        name = Text(
+            shorten_middle(display_text(entry.name), widths.name, ellipsis=symbols.ellipsis),
+            style="dim",
+        )
+        new_name = _shown_name(entry, entry.new_name, width=widths.new_name, symbols=symbols)
+    else:
+        name = _shown_name(entry, entry.name, width=widths.name, symbols=symbols)
+        new_name = Text(
+            shorten_middle(
+                display_text(entry.new_name), widths.new_name, ellipsis=symbols.ellipsis
+            ),
+            style="dim",
+        )
+    if entry.project:
+        place = _project_note(entry.project, place=place, width=widths.place, symbols=symbols)
+    place = shorten_middle(place, widths.place, ellipsis=symbols.ellipsis)
+    return _in_columns(
+        [(name, widths.name), (new_name, widths.new_name), (Text(place, style="dim"), widths.place)]
+    )
+
+
 def _entry_text(
     entry: ListRow | str,
     *,
     width: int,
     selected: int | None,
     shows_notes: bool,
+    widths: _ColumnWidths | None,
     symbols: Symbols,
 ) -> Text:
     """Build one line of the list, `width` cells wide."""
@@ -244,32 +399,14 @@ def _entry_text(
         (symbols.attention, "bold yellow") if entry.needs_attention else " ",
         " ",
     )
-    # The last cell stays empty beside the border
-    content_width = max(width - line.cell_len - 1, 0)
-    note = display_text(entry.status or (entry.note if shows_notes else ""))
-    if entry.project:
-        # The filename matters most, so a long project name never takes more than half of the row
-        most_cells = content_width // (3 if shows_notes else 2)
-        note = _project_note(entry.project, place=note, width=most_cells, symbols=symbols)
-    note_width = content_width // 3 if shows_notes else cell_len(note)
-    # A row without a note gives its whole line to the name
-    name_width = content_width - note_width - _COLUMN_GAP if note else content_width
-
-    name = shorten_styled(
-        name_with_date(
-            entry.name,
-            date_text=entry.date_text,
-            uncertain_mark="~" if entry.is_date_uncertain else "",
-        ),
-        name_width,
-        ellipsis=symbols.ellipsis,
-    )
-    if not entry.included:
-        name.stylize("dim")
-    line.append_text(name)
-    if note:
-        line.append(" " * (name_width - name.cell_len + _COLUMN_GAP))
-        line.append(shorten_middle(note, note_width, ellipsis=symbols.ellipsis), style="dim")
+    if widths is None:
+        # The last cell stays empty beside the border
+        content_width = max(width - line.cell_len - 1, 0)
+        line.append_text(
+            _name_and_note(entry, width=content_width, shows_notes=shows_notes, symbols=symbols)
+        )
+    else:
+        line.append_text(_cells(entry, widths=widths, symbols=symbols))
     if is_selected:
         line.append(" " * (width - line.cell_len))
         line.stylize("reverse")
@@ -303,18 +440,20 @@ def _pane(
     return console.render_lines(panel, options.update(width=width, height=height))
 
 
-def details_rows(*, width: int, height: int) -> int:
+def details_rows(*, width: int, height: int, is_always_below: bool = False) -> int:
     """Count the lines the details pane has room for, so its content can choose what to leave out.
 
     Args:
         width (int): The columns of the screen.
         height (int): The rows of the screen.
+        is_always_below (bool): Whether the details stay below the list on a wide screen, as they do
+            for a list with columns.
 
     Returns:
         int: The most lines of details `two_panes` shows on a screen of this size.
     """
     body_height = height - 1
-    if width >= SIDE_BY_SIDE_COLUMNS:
+    if width >= SIDE_BY_SIDE_COLUMNS and not is_always_below:
         return max(body_height - _BORDER_SIZE, 0)
     pane_height = min(
         height * _MAX_DETAILS_PERCENT // 100, body_height - _MIN_LIST_ROWS - _BORDER_SIZE
@@ -323,9 +462,18 @@ def details_rows(*, width: int, height: int) -> int:
 
 
 def two_panes(
-    *, title: str, files: FileList, details: RenderableType, keys: str, width: int, height: int
+    *,
+    title: str,
+    files: FileList,
+    details: RenderableType,
+    keys: str,
+    width: int,
+    height: int,
+    columns: ListColumns | None = None,
 ) -> RenderableType:
     """Show a list of files with the details of the selected one, side by side when there is room.
+
+    A list with columns needs the whole width, so its details are always below it.
 
     Args:
         title (str): What the list is about.
@@ -335,10 +483,18 @@ def two_panes(
             fit, hints are dropped from the end.
         width (int): The columns of the screen.
         height (int): The rows of the screen.
+        columns (ListColumns | None): How to show both names of each file, or None for a list with
+            one name on each row.
 
     Returns:
         RenderableType: A drawing of at most `width` by `height`, with the keys on its last line.
     """
     return _TwoPanes(
-        title=title, files=files, details=details, keys=keys, width=width, height=height
+        title=title,
+        files=files,
+        details=details,
+        keys=keys,
+        width=width,
+        height=height,
+        columns=columns,
     )

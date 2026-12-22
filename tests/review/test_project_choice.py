@@ -9,15 +9,24 @@ from neatfile.models import LeftReason
 from neatfile.review import ReviewState, ScreenOutcome
 from neatfile.review.project_picker import CLEAN_ONLY_LABEL, NO_PROJECT_LABEL
 from neatfile.review.review_labels import (
+    ALREADY_CLEAN_LABEL,
     APPLY_HINT,
     CHOOSE_PROJECT_HINT,
     CLEAN_ONLY_HINT,
     FILE_HINT,
-    NO_CHANGE_LABEL,
 )
 from neatfile.views.text import UNICODE_SYMBOLS
 from tests.conftest import HOME_SETTINGS
-from tests.review.conftest import draw, erase_all, key_line, press_all, selected_line, type_text
+from tests.review.conftest import (
+    details,
+    draw,
+    erase_all,
+    key_line,
+    list_pane,
+    press_all,
+    selected_line,
+    type_text,
+)
 from tests.review.key_press_work import MAX_CALLS_PER_ADDED_FILE, calls_per_added_file, count_calls
 
 BUDGET = "budget report 2024-02-01.pdf"
@@ -224,7 +233,7 @@ def test_unusable_project_keeps_the_earlier_one_and_says_why(
 
     choose(state, "old")
 
-    shown = "".join(line[66:].strip("│ ") for line in draw(state)[1:-2])
+    shown = "".join(line.strip() for line in details(state).splitlines())
     assert "was not found" in shown
     state.press("escape")
     assert state.decisions == before
@@ -421,7 +430,7 @@ def test_clean_only_file_with_a_clean_name_says_so(review):
     choose(state, CLEAN_ONLY_LABEL)
 
     assert CLEAN_ONLY_LABEL in selected_line(state)
-    assert NO_CHANGE_LABEL in selected_line(state)
+    assert ALREADY_CLEAN_LABEL in selected_line(state)
     assert state.press("enter") is None
 
 
@@ -462,14 +471,40 @@ def test_typing_a_name_makes_the_file_clean_only(review, inbox):
     assert state.files[0].destination.name == "mine.pdf"
 
 
-def test_accepting_the_current_name_leaves_the_file_untouched(review):
-    """Verify opening the name field and pressing Enter changes nothing."""
+def test_accepting_the_suggested_name_cleans_the_file(review, inbox):
+    """Verify the name field starts from the name shown in the list, ready to accept."""
     state = review(BUDGET)
-    before = state.decisions
 
     press_all(state, "e", "enter")
 
-    assert state.decisions == before
+    assert state.files[0].destination == inbox / "budget report.pdf"
+
+
+def test_untouched_file_shows_its_current_and_suggested_name(review):
+    """Verify a person can compare both names without selecting or changing the file."""
+    state = review(OTHER_BUDGET, BUDGET)
+
+    row = next(line for line in list_pane(state) if BUDGET in line)
+
+    assert "budget report.pdf" in row
+    assert not any(file.changes for file in state.files)
+
+
+def test_sort_suggests_no_names(review):
+    """Verify a run that never cleans does not offer to."""
+    state = review(BUDGET, mode=Mode.SORT)
+
+    assert BUDGET in selected_line(state)
+    assert "budget report.pdf" not in "".join(draw(state))
+
+
+def test_filter_finds_a_suggested_name(review):
+    """Verify text that is only in the suggested name finds the file."""
+    state = review(UNMATCHED, BUDGET)
+
+    press_all(state, "/", *"report.pdf")
+
+    assert BUDGET in selected_line(state)
 
 
 def test_clean_only_files_with_one_name_get_a_number(review):

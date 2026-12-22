@@ -396,3 +396,27 @@ def test_unassigned_files_are_left_untouched(incoming, default_config):
         name=incoming.name, folder=incoming.resolve().parent, left=LeftReason.NO_PROJECT
     )
     assert plan.files[0].needs_project
+
+
+@pytest.mark.parametrize(
+    ("cleans", "options", "expected"),
+    [
+        (True, {}, "invoice.txt"),
+        (False, {}, ""),
+        # Without a date format, a clean name with this date cannot be made
+        (True, {"date": "2024-02-01"}, ""),
+    ],
+    ids=["process", "sort", "no-date-format"],
+)
+def test_unassigned_files_carry_a_suggested_clean_name(
+    tmp_path, default_config, cleans, options, expected
+):
+    """Verify a person can see the clean name before asking for it, when there is one."""
+    file = tmp_path / "invoice  2024-02-01.txt"
+    file.touch()
+
+    plan = build_unassigned_plan(
+        config=default_config, options=RunOptions(files=(file,), **options), cleans=cleans
+    )
+
+    assert plan.files[0].suggested_name == expected

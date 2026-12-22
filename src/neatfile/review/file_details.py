@@ -102,18 +102,17 @@ class TextDetails:
 
     Attributes:
         message (str): What to say.
-        label (str): What `value` is, when there is one.
-        value (str): The name or path the message is about.
+        values (tuple[tuple[str, str], ...]): The names or paths the message is about, each after
+            its label.
     """
 
     message: str
-    label: str = ""
-    value: str = ""
+    values: tuple[tuple[str, str], ...] = ()
 
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
-        """Yield the labeled value, then the message."""
-        if self.label:
-            yield _fields([(self.label, Text(display_text(self.value)))])
+        """Yield the labeled values, then the message."""
+        if self.values:
+            yield _fields([(label, Text(display_text(value))) for label, value in self.values])
             yield ""
         yield Text(self.message)
 

@@ -26,7 +26,7 @@ from neatfile.review import (
     ScreenOutcome,
 )
 from neatfile.review.file_details import PATH_NOT_FOUND_MESSAGE, UNUSABLE_NAME_MESSAGE
-from neatfile.review.layout import DETAILS_TITLE, SIDE_BY_SIDE_COLUMNS
+from neatfile.review.layout import DETAILS_TITLE
 from neatfile.review.review_labels import (
     CHOOSE_FOLDER_HINT,
     FILE_HINT,
@@ -44,6 +44,7 @@ from neatfile.review.search_list import MAX_SHOWN_ENTRIES
 from neatfile.views.results import LEFT_REASON_MESSAGES, NUMBERED_MESSAGE
 from neatfile.views.text import UNICODE_SYMBOLS
 from tests.review.conftest import (
+    details,
     draw,
     erase_all,
     group_of,
@@ -120,11 +121,6 @@ def review(project):
         )
 
     return _review
-
-
-def details(state):
-    """Return the text of the details on a wide screen."""
-    return "\n".join(line[66:] for line in draw(state)[1:-2])
 
 
 def planned_date(source=DateSource.NAME, *, other_reading=None):
@@ -613,6 +609,23 @@ def test_filter_finds_a_file_by_either_name(review, plan_file, text, is_skipped)
 
 @pytest.mark.parametrize("sorts", [True, False], ids=["process", "clean"])
 @pytest.mark.parametrize(("width", "height"), [(60, 16), (86, 24), (120, 40)])
+def test_list_shows_the_current_and_the_new_name(review, plan_file, sorts, width, height):
+    """Verify a person can compare both names of every file at every width."""
+    folders = ["Meetings"] if sorts else []
+    state = review(plan_file("A b.txt", "c_d.txt", *folders, sorts=sorts), sorts=sorts)
+
+    row = next(
+        line
+        for line in draw(state, width=width, height=height)
+        if f"{UNICODE_SYMBOLS.selected} {UNICODE_SYMBOLS.included}" in line
+    )
+
+    assert "A b.txt" in row
+    assert "c_d.txt" in row
+
+
+@pytest.mark.parametrize("sorts", [True, False], ids=["process", "clean"])
+@pytest.mark.parametrize(("width", "height"), [(60, 16), (86, 24), (120, 40)])
 def test_skipped_file_is_listed_as_it_stays(review, plan_file, sorts, width, height):
     """Verify a skipped file shows its current name and says so in words at every width."""
     folders = ["Meetings"] if sorts else []
@@ -629,7 +642,7 @@ def test_skipped_file_is_listed_as_it_stays(review, plan_file, sorts, width, hei
         for line in draw(state, width=width, height=height)
         if f"{UNICODE_SYMBOLS.selected} {UNICODE_SYMBOLS.excluded}" in line
     )
-    assert "word word" in row
+    assert "word w" in row
     assert SKIPPED_LABEL in row
 
 
@@ -876,9 +889,8 @@ def test_long_names_never_hide_the_folder_or_the_reason(
 
     # When: Drawing the details on a small screen
     drawn = draw(state, width=width, height=height)
-    is_beside = width >= SIDE_BY_SIDE_COLUMNS
     details_start = next(i for i, line in enumerate(drawn) if DETAILS_TITLE in line)
-    lines = [line[60:] if is_beside else line for line in drawn[details_start:]]
+    lines = drawn[details_start:]
 
     # Then: The current and new names, the folder, and the reason all show
     shown = "\n".join(lines)
@@ -911,7 +923,7 @@ def test_full_names_show_when_they_fit(review, plan_file):
     names = [f"Match {number:02}" for number in range(40)]
     state = review(plan_file("a.pdf", new_name, *names))
 
-    pane = "".join(line[66:].strip("│ ") for line in draw(state)[1:-2])
+    pane = "".join(line.strip() for line in details(state).splitlines())
 
     assert new_name in pane.replace("After", "")
 

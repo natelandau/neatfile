@@ -44,9 +44,12 @@ class ListRow:
 
     Attributes:
         index (int): What identifies the file, unique in the list and the same when rows are replaced.
-        group (str): The heading the row belongs under.
+        group (str): The heading the row belongs under, or an empty string for no heading.
         included (bool): Whether the file will change.
-        name (str): The filename to show.
+        name (str): The filename to show. In a list with columns, the current one.
+        new_name (str): What the list says about the new name, in a list with columns.
+        is_renamed (bool): Whether `new_name` is the name the file gets, and not one that is only
+            offered or a remark.
         note (str): More about the file, such as its folder, shown when there is room.
         status (str): Why the file does not change, shown at any width in place of the note.
         project (str): The project of the file, or what happens without one, shown at any width before
@@ -62,6 +65,8 @@ class ListRow:
     included: bool
     name: str
     note: str
+    new_name: str = ""
+    is_renamed: bool = False
     status: str = ""
     project: str = ""
     needs_attention: bool = False
@@ -80,6 +85,7 @@ class FileList:
             rows (Sequence[ListRow]): The rows in order, with the rows of each group together.
         """
         self._rows = tuple(rows)
+        self._has_new_names = any(row.new_name for row in self._rows)
         self._filter_text = ""
         self._matching = self._rows
         # Survives a filter that matches nothing, so clearing the filter restores the selection
@@ -108,6 +114,11 @@ class FileList:
     def hidden_count(self) -> int:
         """Return how many rows the filter hides."""
         return len(self._rows) - len(self._matching)
+
+    @property
+    def has_new_names(self) -> bool:
+        """Return whether any row, also a hidden one, says something about a new name."""
+        return self._has_new_names
 
     @property
     def page(self) -> int:
@@ -146,6 +157,7 @@ class FileList:
         """
         previous = self._rows
         self._rows = tuple(rows)
+        self._has_new_names = any(row.new_name for row in self._rows)
         self._show_matching(previous=previous, kept={row.index for row in self._matching})
 
     def visible(self, height: int) -> tuple[ListRow | str, ...]:
@@ -168,8 +180,9 @@ class FileList:
             rows = tuple(group_rows)
             if lines:
                 lines.append("")
-            heading_places.append(len(lines))
-            lines.append(f"{group} {len(rows)}")
+            if group:
+                heading_places.append(len(lines))
+                lines.append(f"{group} {len(rows)}")
             for row in rows:
                 if row.index == self._last_selected:
                     selected_line = len(lines)
@@ -181,7 +194,7 @@ class FileList:
         )
 
         shown = lines[self._top : self._top + height]
-        if height > 1 and isinstance(shown[0], ListRow):
+        if height > 1 and isinstance(shown[0], ListRow) and shown[0].group:
             shown[0] = lines[max(place for place in heading_places if place < self._top)]
         self._page = max(sum(isinstance(line, ListRow) for line in shown), 1)
         return tuple(shown)

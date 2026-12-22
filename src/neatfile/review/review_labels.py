@@ -5,7 +5,7 @@ from pathlib import Path
 from neatfile.models import LeftReason, Project, ResolvedFile, RunPlan
 from neatfile.utils.paths import display_path
 from neatfile.views.result_trees import count_files, folder_label
-from neatfile.views.results import reason_lines
+from neatfile.views.results import NAME_UNCHANGED_MESSAGE, reason_lines
 
 from .file_list import ListRow
 from .project_picker import CLEAN_ONLY_LABEL, NO_PROJECT_LABEL
@@ -15,12 +15,13 @@ READY_GROUP = "Ready"
 NO_FOLDER_GROUP = "No folder found, will stay put"
 NOT_FOUND_GROUP = "Not found"
 # The only group of files when a person chooses their projects, so a choice never moves a file
-ALL_FILES_GROUP = "Files"
+ALL_FILES_GROUP = ""
 # The groups in the order the list shows them
 GROUPS = (ALL_FILES_GROUP, WORTH_A_LOOK_GROUP, READY_GROUP, NO_FOLDER_GROUP, NOT_FOUND_GROUP)
 
 SKIPPED_LABEL = "skipped"
 NO_CHANGE_LABEL = "no change"
+ALREADY_CLEAN_LABEL = "already clean"
 NO_FOLDER_LABEL = "no folder found"
 UNCHANGED_COUNT_LABEL = "{count} unchanged"
 UNASSIGNED_COUNT_LABEL = "{count} with no project"
@@ -79,6 +80,8 @@ def name_when_included(file: ResolvedFile) -> str:
     Returns:
         str: The filename, before any number.
     """
+    if file.plan.needs_project:
+        return file.plan.suggested_name or file.plan.source.name
     # A file without a folder starts with its current name, so its new name is only in the plan
     is_unmatched = file.decision.left is LeftReason.NO_FOLDER
     return file.plan.name if is_unmatched else file.decision.name
@@ -205,7 +208,9 @@ class ReviewLabels:
             index=index,
             group=group,
             included=changes,
-            name=new_name if file.included else current_name,
+            name=current_name,
+            new_name=self._new_name_text(file, new_name=new_name),
+            is_renamed=changes and new_name != current_name,
             note=self._destination(file) if changes else "",
             status=self._status(file, changes=changes),
             project=project,
@@ -257,6 +262,16 @@ class ReviewLabels:
             " · ".join(parts), filter_text=filter_text, hidden_count=hidden_count
         )
 
+    def _new_name_text(self, file: ResolvedFile, *, new_name: str) -> str:
+        """Return the new name, or say why there is none in a run that cleans."""
+        plan = file.plan
+        if new_name != plan.source.name:
+            return new_name
+        if not self._plan.cleans or (plan.needs_project and not plan.suggested_name):
+            return ""
+        is_clean = (plan.suggested_name or plan.name) == plan.source.name
+        return ALREADY_CLEAN_LABEL if is_clean else NAME_UNCHANGED_MESSAGE
+
     def _status(self, file: ResolvedFile, *, changes: bool) -> str:
         """Say why a file does not change, unless its group already does."""
         if changes:
@@ -265,7 +280,10 @@ class ReviewLabels:
             return NO_PROJECT_LABEL
         if file.decision.left is LeftReason.NO_FOLDER:
             return NO_FOLDER_LABEL if self._names_projects else ""
-        return NO_CHANGE_LABEL if file.included else SKIPPED_LABEL
+        if not file.included:
+            return SKIPPED_LABEL
+        # Beside the new name, the list already says why a file that is only cleaned stays the same
+        return NO_CHANGE_LABEL if file.plan.project is not None else ""
 
     def _destination(self, file: ResolvedFile) -> str:
         """Say which folder a file goes to, in a run that sorts."""

@@ -6,7 +6,7 @@ from pathlib import Path
 from datefind import FoundDate
 from nclutils import pp
 
-from neatfile.config import Config, RunOptions
+from neatfile.config import Config, RunOptions, date_format_problem
 from neatfile.constants import Mode
 from neatfile.models import (
     Decision,
@@ -210,8 +210,30 @@ def build_unassigned_plan(*, config: Config, options: RunOptions, cleans: bool) 
     found = find_processable_files(
         options.files, config=config, max_depth=options.file_search_depth
     )
+    suggests_names = cleans and date_format_problem(config=config, options=options) is None
+    if suggests_names:
+        override_date = parse_date_option(options.date, config=config)
+        found_files = tuple(zip(found.files, found.sources, strict=True))
+        # Any `-v` prints lines while names are read, which would mix with the progress line
+        is_verbose = pp.get_default().verbosity >= 1
+        with track(found_files, label=READING_LABEL, is_hidden=is_verbose) as paths:
+            files = tuple(
+                _unassigned_plan(
+                    source,
+                    suggested_name=_suggest_name(
+                        path,
+                        source=source,
+                        config=config,
+                        options=options,
+                        override_date=override_date,
+                    ),
+                )
+                for path, source in paths
+            )
+    else:
+        files = tuple(_unassigned_plan(source, suggested_name="") for source in found.sources)
     return RunPlan(
-        files=tuple(unassigned_plan(source) for source in found.sources),
+        files=files,
         not_found=found.not_found,
         ignored_count=found.ignored_count,
         sorts=True,
@@ -219,11 +241,36 @@ def build_unassigned_plan(*, config: Config, options: RunOptions, cleans: bool) 
     )
 
 
-def unassigned_plan(source: Path) -> FilePlan:
+def _suggest_name(
+    path: Path,
+    *,
+    source: Path,
+    config: Config,
+    options: RunOptions,
+    override_date: FoundDate | None,
+) -> str:
+    """Return the name cleaning would give a file, or an empty string when it cannot be read."""
+    try:
+        return plan_file(
+            path,
+            source=source,
+            config=config,
+            options=options,
+            mode=Mode.CLEAN,
+            override_date=override_date,
+            project=None,
+        ).name
+    except OSError:
+        # Asking to clean the file reports the reason, so one file never stops the others
+        return ""
+
+
+def _unassigned_plan(source: Path, *, suggested_name: str) -> FilePlan:
     """Plan nothing for a file that has no project.
 
     Args:
         source (Path): The file's absolute path, with its parent resolved.
+        suggested_name (str): The clean name to offer, or an empty string.
 
     Returns:
         FilePlan: A plan that keeps the file's name.
@@ -239,6 +286,7 @@ def unassigned_plan(source: Path) -> FilePlan:
         tied_count=0,
         needs_folder=False,
         needs_project=True,
+        suggested_name=suggested_name,
     )
 
 

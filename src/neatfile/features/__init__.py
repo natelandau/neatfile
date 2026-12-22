@@ -31,7 +31,6 @@ if TYPE_CHECKING:
         build_unassigned_plan,
         starting_decision,
         starting_decisions,
-        unassigned_plan,
     )
     from .project_catalog import ProjectCatalog, ProjectListing
     from .resolving import numbered_name, resolve_files
@@ -86,7 +85,6 @@ _MODULE_OF_NAME = {
     "starting_decision": "planning",
     "starting_decisions": "planning",
     "trim_journal": "journal",
-    "unassigned_plan": "planning",
     "undo_newest_run": "undoing",
 }
 
@@ -144,6 +142,5 @@ __all__ = [
     "starting_decision",
     "starting_decisions",
     "trim_journal",
-    "unassigned_plan",
     "undo_newest_run",
 ]

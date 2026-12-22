@@ -5,6 +5,7 @@ import io
 import pytest
 from rich.console import Console
 
+from neatfile.review.layout import DETAILS_TITLE
 from neatfile.views.text import UNICODE_SYMBOLS
 
 
@@ -44,7 +45,17 @@ def draw(state, *, width=120, height=40):
 
 def list_pane(state):
     """Return the lines of the file list on a wide screen."""
-    return [line[1:65] for line in draw(state)[1:-2]]
+    lines = draw(state)
+    right_border = lines[0].index("╮")
+    bottom = next(place for place, line in enumerate(lines) if line.startswith("╰"))
+    return [line[1:right_border] for line in lines[1:bottom]]
+
+
+def details(state):
+    """Return the text of the details below the file list."""
+    lines = draw(state)
+    top = next(place for place, line in enumerate(lines) if DETAILS_TITLE in line)
+    return "\n".join(line[2:-2] for line in lines[top + 1 : -2])
 
 
 def selected_line(state):

@@ -88,6 +88,8 @@ class FilePlan:
         project (Project | None): The project the file is matched to, if any.
         needs_project (bool): Whether the file stays untouched until a person chooses a project for
             it, or cleans it without one.
+        suggested_name (str): The clean name to offer for a file that stays untouched until then, or an
+            empty string when there is none to offer.
         keep_backup (bool): Whether a different file that the change replaces is backed up.
     """
 
@@ -102,6 +104,7 @@ class FilePlan:
     needs_folder: bool
     project: Project | None = None
     needs_project: bool = False
+    suggested_name: str = ""
     keep_backup: bool = True
 
     @property

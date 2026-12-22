@@ -10,7 +10,6 @@ from neatfile.features import (
     resolve_files,
     starting_decision,
     starting_decisions,
-    unassigned_plan,
 )
 from neatfile.features.cleaning import portable_name
 from neatfile.models import Decision, FilePlan, LeftReason, ResolvedFile, RunPlan
@@ -35,7 +34,7 @@ from .file_details import (
 )
 from .file_list import FileList, ListRow
 from .folder_search import FolderSearch
-from .layout import details_rows, two_panes
+from .layout import ListColumns, details_rows, two_panes
 from .list_filter import NO_NAME_MATCHES_MESSAGE, ListFilter, ListKey
 from .project_picker import (
     CLEAN_ONLY_LABEL,
@@ -46,6 +45,7 @@ from .project_picker import (
 )
 from .review_labels import (
     ALL_FILES_GROUP,
+    ALREADY_CLEAN_LABEL,
     APPLY_HINT,
     CHOOSE_PROJECT_KEYS,
     FILE_HINT,
@@ -63,6 +63,9 @@ from .review_labels import (
 )
 from .screen_model import ScreenOutcome
 from .text_input import TextInput
+
+SORT_COLUMNS = ListColumns(place_title="Where")
+CLEAN_COLUMNS = ListColumns(place_title="Status", is_place_narrow=True)
 
 
 @dataclass
@@ -170,10 +173,13 @@ class ReviewState:
         return two_panes(
             title=self._title(),
             files=self._list,
-            details=self._details(rows=details_rows(width=width, height=height)),
+            details=self._details(
+                rows=details_rows(width=width, height=height, is_always_below=True)
+            ),
             keys=self._key_line(),
             width=width,
             height=height,
+            columns=SORT_COLUMNS if self._plan.sorts else CLEAN_COLUMNS,
         )
 
     # Keys
@@ -212,7 +218,7 @@ class ReviewState:
                 if place != self._choices[index].place:
                     self._choose_folder(index, place=place)
             case "e":
-                name = self._offered_name(index)
+                name = name_when_included(self._files[index])
                 self._mode = _Renaming(TextInput(text=name, cursor=len(split_extension(name)[0])))
             case "f" if (project := self._plans[index].project) is not None:
                 self._mode = FolderSearch(project)
@@ -299,14 +305,17 @@ class ReviewState:
             name (str): The same name, made safe for every system.
         """
         plan = self._plans[index]
-        if plan.needs_project and text == plan.source.name:
+        keeps_current = plan.needs_project and text == plan.source.name
+        if keeps_current:
             self._typed_names.pop(index, None)
-            return
         # A name accepted as it was offered still follows the settings of the next project
-        if text != self._offered_name(index):
+        elif text != name_when_included(self._files[index]):
             self._typed_names[index] = name
         if plan.needs_project:
-            self._clean_only(index)
+            # The list offers the typed name also when the file cannot be cleaned now
+            self._assign(index, WithoutProject.UNTOUCHED)
+            if not keeps_current:
+                self._clean_only(index)
         else:
             self._decide(index, replace(self._decisions[index], name=name, left=None))
 
@@ -325,13 +334,16 @@ class ReviewState:
             UnusableSettingsError: If the settings for the file cannot be used in this run.
         """
         source = self._plans[index].source
+        typed_name = self._typed_names.get(index)
         if self._catalog is None or assignment is WithoutProject.UNTOUCHED:
-            return unassigned_plan(source)
+            untouched = self._plan.files[index]
+            if typed_name is None or not self._can_clean:
+                return untouched
+            return replace(untouched, suggested_name=typed_name)
         if isinstance(assignment, ProjectChoice):
             plan = self._catalog.plan_file(source, project_name=assignment.name)
         else:
             plan = self._catalog.clean_file(source)
-        typed_name = self._typed_names.get(index)
         return plan if typed_name is None else replace(plan, name=typed_name, removed_words=())
 
     def _assign(self, index: int, assignment: Assignment) -> str | None:
@@ -439,12 +451,6 @@ class ReviewState:
         has_cleaned = any(file.changes and file.plan.is_clean_only for file in self._files)
         return APPLY_HINT if has_cleaned else FILE_HINT
 
-    def _offered_name(self, index: int) -> str:
-        """Return the name to start editing from, which is the one the file gets when included."""
-        if self._plans[index].needs_project and index in self._typed_names:
-            return self._typed_names[index]
-        return name_when_included(self._files[index])
-
     @property
     def _can_clean(self) -> bool:
         """Report whether a file can be cleaned without a project."""
@@ -530,7 +536,7 @@ class ReviewState:
             details = self._file_details(index, rows=rows)
         elif selected is not None:
             path = self._plan.not_found[selected - len(self._files)]
-            details = TextDetails(PATH_NOT_FOUND_MESSAGE, label="Path", value=str(path))
+            details = TextDetails(PATH_NOT_FOUND_MESSAGE, values=(("Path", str(path)),))
         else:
             details = TextDetails(NO_NAME_MATCHES_MESSAGE)
 
@@ -547,7 +553,11 @@ class ReviewState:
         plan = self._plans[index]
         if plan.needs_project:
             message = CHOOSE_PROJECT_OR_CLEAN_MESSAGE if self._can_clean else CHOOSE_PROJECT_MESSAGE
-            return TextDetails(message, label="Now", value=plan.source.name)
+            values = [("Now", plan.source.name)]
+            if plan.suggested_name:
+                is_clean = plan.suggested_name == plan.source.name
+                values.append(("Clean", ALREADY_CLEAN_LABEL if is_clean else plan.suggested_name))
+            return TextDetails(message, values=tuple(values))
         details = FileDetails(
             file=self._files[index],
             options=self._folder_options(index),

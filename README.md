@@ -172,16 +172,17 @@ With `--yes`, or when the output goes to a file or a pipe, a file that matches t
 
 ```text
 ╭─ work · 5 files ─────────────────────────────────────────────────────────────╮
+│      Original                   New name                   Where             │
 │ Worth a look 2                                                               │
-│   ●! 2025-03-03-invoice-acme-2.pdf                   finance/invoices        │
-│ › ●  ~2025-11-20-invoice-budget.pdf                  finance/budgets         │
+│   ●! Invoice ACME 3-3-25.pdf    2025-03-03-in…acme-2.pdf   finance/invoices  │
+│ › ●  invoice budget.pdf         ~2025-11-20-i…budget.pdf   finance/budgets   │
 │                                                                              │
 │ Ready 2                                                                      │
-│   ●  2025-03-03-invoice-acme.pdf                     finance/invoices        │
-│   ●  ~2025-11-20-new-campaign-assets.zip             marketing/campaigns     │
+│   ●  Invoice ACME…3 2025.pdf    2025-03-03-in…e-acme.pdf   finance/invoices  │
+│   ●  New campaign assets.zip    ~2025-11-20-n…assets.zip   marketing/c…aigns │
 │                                                                              │
 │ No folder found, will stay put 1                                             │
-│   ○  IMG_4431.jpg                                                            │
+│   ○  IMG_4431.jpg               2025-11-20-img-4431.jpg                      │
 ╰───────────────────────────────────────────────────────────────────── 2 of 5 ─╯
 ╭─ Details ────────────────────────────────────────────────────────────────────╮
 │ Now      invoice budget.pdf                                                  │
@@ -197,6 +198,8 @@ With `--yes`, or when the output goes to a file or a pipe, a file that matches t
 ╰──────────────────────────────────────────────────────────────────────────────╯
   ⏎ File 4  ←→ folder  space skip  e rename  f find folder  / filter  q quit
 ```
+
+Each row shows the original name and the new name of a file. `Where` shows its folder in the project. If a name is dim, the file does not get that name now. `sort` keeps every name, so it has no `New name` column until you edit a name. `clean` moves no files, so it has a `Status` column in place of `Where`.
 
 The list has these groups:
 
@@ -229,15 +232,15 @@ If the output goes to a terminal but neatfile cannot read keys, it changes nothi
 
 If you run `sort` or `process` in a terminal without `--project`, the screen opens with `no project` beside every file. Press `p` to choose a project for the selected file. The new name and the folder show immediately.
 
-In `process`, a file does not need a project. Press Space to clean its name with your global settings and leave it in its folder. To undo this, press Space again.
+In `process`, a file does not need a project. The `New name` column shows the name that your global settings give it, in dim text. To use that name and leave the file in its folder, press Space. To undo this, press Space again.
 
 ```text
 ╭─ Downloads · 4 files · 1 with no project ────────────────────────────────────╮
-│ Files 4                                                                      │
-│   ○  IMG_4431.jpg                                    no project              │
-│   ●  2025-03-03-invoice-acme.pdf                     work › finance/invoices │
-│ › ●  2025-04-04-school-form.pdf                      home › kids/school      │
-│   ●  tax notes.pdf                                   clean only              │
+│      Original                   New name                   Where             │
+│   ○  IMG_4431.jpg               img-4431.jpg               no project        │
+│   ●  Invoice ACME…3 2025.pdf    2025-03-03-in…e-acme.pdf   work › fin…oices  │
+│ › ●  school form a…4 2025.pdf   2025-04-04-sc…l-form.pdf   home › kid…chool  │
+│   ●  tax  notes!.pdf            tax-notes.pdf              clean only        │
 ╰───────────────────────────────────────────────────────────────────── 3 of 4 ─╯
 ╭─ Details ────────────────────────────────────────────────────────────────────╮
 │ Now      school form april 4 2025.pdf                                        │
@@ -256,7 +259,7 @@ Type a part of a project's name to make the list shorter, then press Enter. For 
 -   `clean only` does the same as Space on a file without a project. `sort` does not have it, because `sort` never changes names.
 -   A file with `no project` keeps its name and stays where it is. To remove a project from a file, choose `no project`.
 -   If no folder in the project matches, the file stays as it is. Press `f` to choose a folder, or Space to clean its name in its own folder.
--   If you type a name with `e` for a file without a project, `process` renames the file in its own folder.
+-   If you accept or type a name with `e` for a file without a project, `process` renames the file in its own folder.
 -   A name that you type with `e` stays with the file when you choose a different project. A folder that you choose does not.
 -   All files are in one list. An `!` marks each file to look at before you press Enter. The details show the reason, such as equal matches, a date that can be read in two ways, or a name that is taken.
 -   If a project has an invalid setting or its folder is missing, the list shows the problem when you choose it. You can still use the other projects.
