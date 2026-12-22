@@ -2,6 +2,7 @@
 
 import re
 import shlex
+import stat
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -97,6 +98,27 @@ def path_exists(path: Path) -> bool:
     except (FileNotFoundError, NotADirectoryError):
         return False
     return True
+
+
+def is_folder(path: Path) -> bool:
+    """Report whether a path leads to a folder, raising when the answer is unknown, so a locked folder is never treated as absent.
+
+    `Path.is_dir` returns False for some errors, such as a folder without read permission on newer
+    Python versions.
+
+    Args:
+        path (Path): The path to check. Links are followed.
+
+    Returns:
+        bool: True when the path is a folder or a link to one.
+
+    Raises:
+        OSError: If `path` cannot be checked for a reason other than being absent.
+    """
+    try:
+        return stat.S_ISDIR(path.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
 
 
 def is_case_only_rename(source: Path, destination: Path) -> bool:

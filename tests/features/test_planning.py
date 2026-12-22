@@ -7,8 +7,14 @@ import pytest
 
 from neatfile.config import Config, RunOptions
 from neatfile.constants import FolderType, Mode, ProjectType
-from neatfile.features import build_run_plan, resolve_files, sorting, starting_decisions
-from neatfile.models import FilePlan, Folder, LeftReason, MatchResult, Project, RunPlan
+from neatfile.features import (
+    build_run_plan,
+    build_unassigned_plan,
+    resolve_files,
+    sorting,
+    starting_decisions,
+)
+from neatfile.models import Decision, FilePlan, Folder, LeftReason, MatchResult, Project, RunPlan
 
 
 @pytest.fixture
@@ -376,3 +382,17 @@ def test_sort_only_clash_keeps_the_date_last(tmp_path, default_config, monkeypat
         "tax_2024-02-01.pdf",
         "tax_2_2024-02-01.pdf",
     ]
+
+
+def test_unassigned_files_are_left_untouched(incoming, default_config):
+    """Verify a file without a project keeps its name and folder until somebody chooses one."""
+    plan = build_unassigned_plan(
+        config=default_config, options=RunOptions(files=(incoming,)), cleans=True
+    )
+
+    (decision,) = starting_decisions(plan, attended=True)
+
+    assert decision == Decision(
+        name=incoming.name, folder=incoming.resolve().parent, left=LeftReason.NO_PROJECT
+    )
+    assert plan.files[0].needs_project

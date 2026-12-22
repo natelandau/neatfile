@@ -66,7 +66,7 @@ def _find_tied_folders(
     return folders, len(tied)
 
 
-def _plan_file(
+def plan_file(
     path: Path,
     *,
     source: Path,
@@ -76,7 +76,7 @@ def _plan_file(
     override_date: FoundDate | None,
     project: Project | None,
 ) -> FilePlan:
-    """Plan the new name and folder choices for one file.
+    """Plan the new name and folder choices for one file, so each file can follow its own project.
 
     Args:
         path (Path): The file's absolute path.
@@ -132,6 +132,8 @@ def _plan_file(
         folders=folders,
         tied_count=tied_count,
         needs_folder=mode.sorts and not folders,
+        project=project,
+        keep_backup=not config.overwrite_existing,
     )
 
 
@@ -172,7 +174,7 @@ def build_run_plan(
     found_files = tuple(zip(found.files, found.sources, strict=True))
     with track(found_files, label=READING_LABEL, is_hidden=is_verbose) as paths:
         files = tuple(
-            _plan_file(
+            plan_file(
                 path,
                 source=source,
                 config=config,
@@ -188,16 +190,86 @@ def build_run_plan(
         files=files,
         not_found=found.not_found,
         ignored_count=found.ignored_count,
-        project=project,
+        sorts=mode.sorts,
         cleans=mode.cleans,
     )
 
 
-def starting_decisions(plan: RunPlan, *, attended: bool) -> tuple[Decision, ...]:
-    """Choose what happens to each file before the user changes anything.
+def build_unassigned_plan(*, config: Config, options: RunOptions, cleans: bool) -> RunPlan:
+    """List the files of a run that sorts before anybody has chosen a project for each one.
 
-    A file with no matching folder is left, with its current name and folder. A file whose best
+    Args:
+        config (Config): The settings of the run without a project, which decide what is ignored.
+        options (RunOptions): The CLI-only values for this run.
+        cleans (bool): Whether the run also cleans filenames.
+
+    Returns:
+        RunPlan: One plan per distinct file that changes nothing, plus the paths not found and
+            the count of skipped entries.
+    """
+    found = find_processable_files(
+        options.files, config=config, max_depth=options.file_search_depth
+    )
+    return RunPlan(
+        files=tuple(unassigned_plan(source) for source in found.sources),
+        not_found=found.not_found,
+        ignored_count=found.ignored_count,
+        sorts=True,
+        cleans=cleans,
+    )
+
+
+def unassigned_plan(source: Path) -> FilePlan:
+    """Plan nothing for a file that has no project.
+
+    Args:
+        source (Path): The file's absolute path, with its parent resolved.
+
+    Returns:
+        FilePlan: A plan that keeps the file's name.
+    """
+    return FilePlan(
+        source=source,
+        name=source.name,
+        separator="",
+        date=None,
+        date_text="",
+        removed_words=(),
+        folders=(),
+        tied_count=0,
+        needs_folder=False,
+        needs_project=True,
+    )
+
+
+def starting_decision(file: FilePlan, *, attended: bool) -> Decision:
+    """Choose what happens to a file before the user changes anything.
+
+    A file with no project or no matching folder is left, with its current name and folder. A file whose best
     folders tie goes to the first one when a person is there to review it, and is left otherwise.
+
+    Args:
+        file (FilePlan): What was planned for the file.
+        attended (bool): Whether a person reviews the decision before the file moves.
+
+    Returns:
+        Decision: The decision to start from.
+    """
+    if file.needs_project or file.needs_folder:
+        reason = LeftReason.NO_PROJECT if file.needs_project else LeftReason.NO_FOLDER
+        return Decision(name=file.source.name, folder=file.source.parent, left=reason)
+    if file.folders:
+        tied_and_unattended = file.tied_count > 0 and not attended
+        return Decision(
+            name=file.name,
+            folder=file.folders[0].path,
+            left=LeftReason.FOLDERS_TIED if tied_and_unattended else None,
+        )
+    return Decision(name=file.name, folder=file.source.parent)
+
+
+def starting_decisions(plan: RunPlan, *, attended: bool) -> tuple[Decision, ...]:
+    """Choose what happens to every file of a run before the user changes anything.
 
     Args:
         plan (RunPlan): The plan to start from.
@@ -206,23 +278,4 @@ def starting_decisions(plan: RunPlan, *, attended: bool) -> tuple[Decision, ...]
     Returns:
         tuple[Decision, ...]: One decision per file in the plan, in the same order.
     """
-    decisions: list[Decision] = []
-    for file in plan.files:
-        if file.needs_folder:
-            decisions.append(
-                Decision(
-                    name=file.source.name, folder=file.source.parent, left=LeftReason.NO_FOLDER
-                )
-            )
-        elif file.folders:
-            tied_and_unattended = file.tied_count > 0 and not attended
-            decisions.append(
-                Decision(
-                    name=file.name,
-                    folder=file.folders[0].path,
-                    left=LeftReason.FOLDERS_TIED if tied_and_unattended else None,
-                )
-            )
-        else:
-            decisions.append(Decision(name=file.name, folder=file.source.parent))
-    return tuple(decisions)
+    return tuple(starting_decision(file, attended=attended) for file in plan.files)

@@ -1,0 +1,359 @@
+"""Tests for choosing a project for each file on the review screen."""
+
+import pytest
+
+from neatfile.config import RunOptions, load_settings
+from neatfile.features import build_unassigned_plan
+from neatfile.models import LeftReason
+from neatfile.review import ReviewState, ScreenOutcome
+from neatfile.review.project_picker import NO_PROJECT_LABEL
+from neatfile.review.review_labels import CHOOSE_PROJECT_HINT
+from neatfile.views.text import UNICODE_SYMBOLS
+from tests.conftest import HOME_SETTINGS
+from tests.review.conftest import draw, erase_all, key_line, press_all, selected_line, type_text
+from tests.review.key_press_work import MAX_CALLS_PER_ADDED_FILE, calls_per_added_file, count_calls
+
+BUDGET = "budget report 2024-02-01.pdf"
+OTHER_BUDGET = "budget summary 2024-03-01.pdf"
+UNMATCHED = "zzz qqq.pdf"
+
+
+@pytest.fixture
+def review(inbox, write_projects, open_catalog):
+    """Return a function that opens a review of files without a project."""
+
+    def _review(*names: str, sections: tuple[str, ...] = (), has_catalog=True) -> ReviewState:
+        for name in names:
+            (inbox / name).touch()
+        write_projects(*sections)
+        options = RunOptions(files=tuple(inbox / name for name in names))
+        plan = build_unassigned_plan(config=load_settings().config, options=options, cleans=True)
+        return ReviewState(plan, catalog=open_catalog(options=options) if has_catalog else None)
+
+    return _review
+
+
+def choose(state, name):
+    """Give the selected file a project."""
+    state.press("p")
+    type_text(state, name)
+    state.press("enter")
+
+
+def rename(state, name):
+    """Type a new name for the selected file."""
+    state.press("e")
+    erase_all(state)
+    type_text(state, name)
+    state.press("enter")
+
+
+def test_files_start_unassigned_and_enter_does_nothing(review):
+    """Verify nothing can change until somebody chooses a project."""
+    state = review(BUDGET, OTHER_BUDGET)
+
+    assert [decision.left for decision in state.decisions] == [LeftReason.NO_PROJECT] * 2
+    assert state.press("enter") is None
+
+
+def test_choosing_a_project_renames_and_files_the_file(review, project_roots):
+    """Verify a file gets the name and folder of its project, and stays selected."""
+    state = review(BUDGET, OTHER_BUDGET)
+
+    choose(state, "home")
+
+    assert (
+        state.files[0].destination == project_roots["home"].resolve() / "Budget/budget-report.pdf"
+    )
+    assert not state.files[1].changes
+    assert "budget-report.pdf" in selected_line(state)
+    assert state.plan.files[0] == state.files[0].plan
+    assert state.press("enter") is ScreenOutcome.APPLY
+
+
+@pytest.mark.parametrize("key", ["space", "e", "f", "left", "right"])
+def test_file_keys_do_nothing_without_a_project(review, key):
+    """Verify no key but `p` can change a file that has no project, or start changing it."""
+    state = review(BUDGET, OTHER_BUDGET)
+    before = state.decisions
+
+    state.press(key)
+
+    assert state.decisions == before
+    # A key that opened a field would take these keys as text
+    state.press("down")
+    choose(state, "home")
+    assert [file.changes for file in state.files] == [False, True]
+
+
+def test_picker_starts_on_the_last_project_chosen(review):
+    """Verify giving the next file the same project takes two keys."""
+    state = review(BUDGET, OTHER_BUDGET)
+    choose(state, "work")
+
+    press_all(state, "down", "p", "enter")
+
+    assert [file.plan.project.name for file in state.files] == ["work", "work"]
+
+
+def test_picker_starts_on_the_files_own_project(review):
+    """Verify opening the list and accepting it never changes a file's project."""
+    state = review(BUDGET, OTHER_BUDGET)
+    choose(state, "home")
+    state.press("down")
+    choose(state, "work")
+
+    press_all(state, "up", "p", "enter")
+
+    assert [file.plan.project.name for file in state.files] == ["home", "work"]
+
+
+def test_clearing_the_project_leaves_the_file_untouched(review):
+    """Verify a file can go back to having no project."""
+    state = review(BUDGET)
+    before = state.decisions
+    choose(state, "home")
+
+    choose(state, NO_PROJECT_LABEL)
+
+    assert state.decisions == before
+    assert state.press("enter") is None
+
+
+def test_choosing_a_project_includes_a_skipped_file(review):
+    """Verify a choice of project says that the file must move."""
+    state = review(BUDGET)
+    choose(state, "home")
+    state.press("space")
+    assert not state.files[0].changes
+
+    choose(state, "home")
+
+    assert state.files[0].changes
+
+
+def test_picked_folder_is_dropped_when_the_project_changes(review, project_roots, inbox):
+    """Verify a file never goes to a folder of the project it had before."""
+    (project_roots["home"] / "Travel").mkdir()
+    state = review(BUDGET)
+    choose(state, "home")
+    press_all(state, "f", *"travel", "enter")
+    assert state.decisions[0].folder == project_roots["home"].resolve() / "Travel"
+
+    choose(state, "work")
+    assert state.decisions[0].folder == project_roots["work"].resolve() / "Budget"
+
+    # The only other choice is to stay
+    press_all(state, "right", "right", "right")
+    assert state.decisions[0].folder == inbox
+
+
+def test_typed_name_survives_project_changes(review):
+    """Verify a name somebody typed is used in whatever project the file ends up."""
+    state = review(BUDGET)
+    choose(state, "home")
+    rename(state, "mine.pdf")
+
+    choose(state, NO_PROJECT_LABEL)
+    assert state.decisions[0].name == BUDGET
+    choose(state, "work")
+
+    assert state.decisions[0].name == "mine.pdf"
+
+
+def test_name_accepted_unedited_follows_the_next_project(review):
+    """Verify opening the name field and pressing Enter does not count as typing a name."""
+    state = review(BUDGET)
+    choose(state, "home")
+    press_all(state, "e", "enter")
+
+    choose(state, "work")
+
+    assert state.decisions[0].name == "2024-02-01_budget_report.pdf"
+
+
+def test_typed_name_waits_when_no_folder_matches(review, inbox, tmp_path, render_project_section):
+    """Verify a project choice alone never renames a file that has no folder."""
+    (tmp_path / "empty").mkdir()
+    state = review(
+        BUDGET, sections=(render_project_section("empty", path=tmp_path / "empty", settings={}),)
+    )
+    choose(state, "home")
+    rename(state, "mine.pdf")
+
+    choose(state, "empty")
+    assert state.decisions[0].left is LeftReason.NO_FOLDER
+    assert not state.files[0].changes
+
+    state.press("space")
+    assert state.files[0].destination == inbox / "mine.pdf"
+
+
+def test_unusable_project_keeps_the_earlier_one_and_says_why(
+    review, tmp_path, render_project_section
+):
+    """Verify choosing a broken project explains the problem and changes nothing."""
+    state = review(
+        BUDGET, sections=(render_project_section("old", path=tmp_path / "gone", settings={}),)
+    )
+    choose(state, "home")
+    before = state.decisions
+
+    choose(state, "old")
+
+    shown = "".join(line[66:].strip("│ ") for line in draw(state)[1:-2])
+    assert "was not found" in shown
+    state.press("escape")
+    assert state.decisions == before
+
+
+def test_files_keep_their_order_when_assigned(review):
+    """Verify a choice never moves a file to another place in the list."""
+    state = review("a budget.pdf", "b zzz.pdf", "c budget.pdf")
+    state.press("down")
+    state.press("down")
+
+    choose(state, "home")
+
+    press_all(state, "up", "up")
+    assert "a budget.pdf" in selected_line(state)
+    state.press("down")
+    assert "b zzz.pdf" in selected_line(state)
+
+
+def test_filtered_file_stays_selected_after_its_name_changes(review):
+    """Verify the next key changes the same file, also when no name of it matches the filter now."""
+    state = review(BUDGET, OTHER_BUDGET)
+    choose(state, "home")
+    # Only the name that the first file gets in this project has this text
+    press_all(state, "/", *"budget-r", "enter")
+
+    choose(state, "work")
+
+    assert "2024-02-01_budget_report.pdf" in selected_line(state)
+    choose(state, NO_PROJECT_LABEL)
+    assert BUDGET in selected_line(state)
+
+
+def test_same_destination_from_two_projects_gets_a_number(
+    review, project_roots, render_project_section
+):
+    """Verify names are settled across the run, whatever project each file has."""
+    twin = render_project_section("twin", path=project_roots["home"], settings=HOME_SETTINGS)
+    state = review("budget report.pdf", "Budget-Report.pdf", sections=(twin,))
+    choose(state, "home")
+    state.press("down")
+
+    choose(state, "twin")
+
+    destinations = [file.destination for file in state.files]
+    assert {path.parent for path in destinations} == {project_roots["home"].resolve() / "Budget"}
+    assert len(set(destinations)) == 2
+
+
+def test_p_does_nothing_without_a_catalog(review):
+    """Verify a run with a fixed project neither offers nor takes another one."""
+    state = review(BUDGET, has_catalog=False)
+    before = state.decisions
+
+    choose(state, "home")
+
+    assert state.decisions == before
+    assert CHOOSE_PROJECT_HINT not in key_line(state)
+
+
+@pytest.mark.parametrize("width", [60, 80, 120, 160])
+def test_row_names_the_project_at_every_width(review, width):
+    """Verify a person always sees which files have a project, and which one."""
+    state = review(BUDGET, OTHER_BUDGET, UNMATCHED)
+    choose(state, "home")
+
+    lines = [line for line in draw(state, width=width, height=40) if "○" in line or "●" in line]
+
+    assert "home" in next(line for line in lines if "●" in line)
+    assert all(NO_PROJECT_LABEL in line for line in lines if "○" in line)
+
+
+def test_long_project_name_leaves_room_for_the_file(review, tmp_path, render_project_section):
+    """Verify the filename shows on the narrowest screen beside a very long project name."""
+    long_name = "p" * 80
+    (tmp_path / "long").mkdir()
+    state = review(
+        "budget.pdf",
+        sections=(render_project_section(long_name, path=tmp_path / "long", settings={}),),
+    )
+
+    choose(state, long_name)
+
+    row = next(line for line in draw(state, width=60) if "○" in line)
+    assert "budget.pdf" in row
+    assert "ppp" in row
+
+
+def test_tied_file_needs_attention(review, project_roots):
+    """Verify a file that two folders match equally well is marked."""
+    (project_roots["home"] / "Archive/Budget").mkdir(parents=True)
+    state = review(BUDGET, OTHER_BUDGET)
+    assert UNICODE_SYMBOLS.attention not in selected_line(state)
+
+    choose(state, "home")
+
+    assert state.files[0].plan.tied_count
+    assert UNICODE_SYMBOLS.attention in selected_line(state)
+
+
+def test_choosing_a_project_does_not_repeat_work_per_file(review):
+    """Verify a choice stays fast in a large run."""
+
+    def calls_with(file_count: int) -> int:
+        state = review(*(f"budget {number}.pdf" for number in range(file_count)))
+        choose(state, "home")
+        press_all(state, "down", "p")
+        draw(state)
+        return count_calls(lambda: (state.press("enter"), draw(state)))
+
+    assert calls_per_added_file(calls_with) < MAX_CALLS_PER_ADDED_FILE
+
+
+def test_deleted_file_is_explained_on_the_screen(
+    review, inbox, project_roots, render_project_section
+):
+    """Verify a file that is gone keeps its state, and the other files can still get projects."""
+    settings = {"date_format": "%Y-%m-%d", "date_fallback": "modified"}
+    dated = render_project_section("dated", path=project_roots["home"], settings=settings)
+    state = review("budget one.pdf", "budget two.pdf", sections=(dated,))
+    before = state.decisions
+    (inbox / "budget one.pdf").unlink()
+
+    choose(state, "dated")
+    assert state.decisions == before
+    press_all(state, "escape", "down")
+    choose(state, "dated")
+
+    assert [file.changes for file in state.files] == [False, True]
+
+
+def test_choosing_the_same_project_again_keeps_the_folder(review, project_roots):
+    """Verify opening the list and accepting its first entry loses nothing a person chose."""
+    (project_roots["home"] / "Travel").mkdir()
+    state = review(BUDGET)
+    choose(state, "home")
+    press_all(state, "f", *"travel", "enter")
+    before = state.decisions
+
+    press_all(state, "p", "enter")
+    assert state.decisions == before
+
+    press_all(state, "space", "p", "enter")
+    assert state.decisions == before
+
+
+def test_problem_of_a_project_fits_on_the_smallest_screen(review, tmp_path, render_project_section):
+    """Verify a person can read what to fix, with long paths and little room."""
+    gone = tmp_path / "user_home" / "a folder with a long name" / "that is gone"
+    state = review(BUDGET, sections=(render_project_section("old", path=gone, settings={}),))
+
+    choose(state, "old")
+
+    pane = "".join(line.strip("│ ") for line in draw(state, width=60, height=16))
+    assert "Fix path" in pane

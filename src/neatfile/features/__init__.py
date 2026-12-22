@@ -26,7 +26,14 @@ if TYPE_CHECKING:
         read_journal,
         trim_journal,
     )
-    from .planning import build_run_plan, starting_decisions
+    from .planning import (
+        build_run_plan,
+        build_unassigned_plan,
+        starting_decision,
+        starting_decisions,
+        unassigned_plan,
+    )
+    from .project_catalog import ProjectCatalog, ProjectListing
     from .resolving import numbered_name, resolve_files
     from .sorting import match_folders
     from .undoing import (
@@ -49,6 +56,8 @@ _MODULE_OF_NAME = {
     "JournalReadError": "journal",
     "JournalWriteError": "journal",
     "MissingFolder": "undoing",
+    "ProjectCatalog": "project_catalog",
+    "ProjectListing": "project_catalog",
     "RunRecorder": "journal",
     "RunSummary": "journal",
     "UndoError": "undoing",
@@ -58,6 +67,7 @@ _MODULE_OF_NAME = {
     "UndoResult": "undoing",
     "apply_changes": "applying",
     "build_run_plan": "planning",
+    "build_unassigned_plan": "planning",
     "clean_name": "cleaning",
     "fallback_file_date": "file_dates",
     "find_processable_files": "identify_files",
@@ -73,8 +83,10 @@ _MODULE_OF_NAME = {
     "preview_newest_run": "undoing",
     "read_journal": "journal",
     "resolve_files": "resolving",
+    "starting_decision": "planning",
     "starting_decisions": "planning",
     "trim_journal": "journal",
+    "unassigned_plan": "planning",
     "undo_newest_run": "undoing",
 }
 
@@ -102,6 +114,8 @@ __all__ = [
     "JournalReadError",
     "JournalWriteError",
     "MissingFolder",
+    "ProjectCatalog",
+    "ProjectListing",
     "RunRecorder",
     "RunSummary",
     "UndoError",
@@ -111,6 +125,7 @@ __all__ = [
     "UndoResult",
     "apply_changes",
     "build_run_plan",
+    "build_unassigned_plan",
     "clean_name",
     "fallback_file_date",
     "find_processable_files",
@@ -126,7 +141,9 @@ __all__ = [
     "preview_newest_run",
     "read_journal",
     "resolve_files",
+    "starting_decision",
     "starting_decisions",
     "trim_journal",
+    "unassigned_plan",
     "undo_newest_run",
 ]

@@ -25,7 +25,9 @@ from neatfile.views.text import (
 from .text_input import TextInput
 
 STAY_HERE_LABEL = "stay here"
+CHOOSE_PROJECT_MESSAGE = "No project, so this file stays as it is. Press p to choose one."
 PATH_NOT_FOUND_MESSAGE = "The path was not found"
+UNREADABLE_FILE_MESSAGE = "The file cannot be planned: {reason}"
 UNUSABLE_NAME_MESSAGE = "Type at least one letter or number"
 
 _PICKED_FOLDER_NOTE = "you picked it"
@@ -115,6 +117,26 @@ class TextDetails:
 
 
 @dataclass(frozen=True)
+class LabeledLine:
+    """Show one labeled value on exactly one line, so the lines below it can be counted.
+
+    Attributes:
+        label (str): What the value is.
+        value (str): The value, shortened in the middle when it does not fit.
+    """
+
+    label: str
+    value: str
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        """Yield the line."""
+        value = shorten_middle(
+            display_text(self.value), _value_width(options), ellipsis=symbols_for(console).ellipsis
+        )
+        yield _fields([(self.label, Text(value))])
+
+
+@dataclass(frozen=True)
 class SizedDetails(ABC):
     """Show the details of one file in a pane of a known height.
 
@@ -140,13 +162,11 @@ class FileDetails(SizedDetails):
         file (ResolvedFile): The file as it is resolved now.
         options (tuple[FolderOption, ...]): The folders it can go to, in the order the keys walk them.
         chosen (int): The place of the current choice in `options`.
-        keep_backup (bool): Whether a file the change replaces is backed up.
     """
 
     file: ResolvedFile
     options: tuple[FolderOption, ...]
     chosen: int
-    keep_backup: bool
 
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
         """Yield the names, the folder choices around the current one, then the reasons to look closer."""
@@ -234,7 +254,7 @@ class FileDetails(SizedDetails):
 
     def _reasons(self, symbols: Symbols) -> tuple[str, ...]:
         """Return the reasons to look closer that still apply."""
-        return reason_lines(self.file, keep_backup=self.keep_backup, symbols=symbols)
+        return reason_lines(self.file, symbols=symbols)
 
     @staticmethod
     def _one_line_each(
@@ -335,6 +355,26 @@ class FileDetails(SizedDetails):
                 Text(note),
             )
         return table
+
+
+@dataclass(frozen=True)
+class ProjectFileDetails(SizedDetails):
+    """Show the project of a file above its details, for a run in which files have different ones.
+
+    Attributes:
+        project (str): The project's name.
+        details (FileDetails): Everything else about the file.
+    """
+
+    project: str
+    details: FileDetails
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        """Yield the project when more than the essential lines fit, then the details."""
+        shows_project = self.rows > _ESSENTIAL_ROWS
+        if shows_project:
+            yield LabeledLine("Project", self.project)
+        yield replace(self.details, rows=self.rows - shows_project)
 
 
 @dataclass(frozen=True)

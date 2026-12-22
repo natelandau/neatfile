@@ -2,7 +2,7 @@
 
 import sys
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from typing import TYPE_CHECKING
 
 import cappa
@@ -78,6 +78,25 @@ def messages_on_stderr() -> Generator[None]:
         pp.configure(console=console)
 
 
+@contextmanager
+def held_messages() -> Generator[None]:
+    """Keep back everything `pp` prints, so nothing draws over a full screen, and print it at the end.
+
+    The messages print also when the screen fails, before the message about that failure.
+    """
+    # Both can be the same console, which can be captured only once
+    consoles = {id(console): console for console in (pp.console(), pp.err_console())}.values()
+    with ExitStack() as captures:
+        held = [(console, captures.enter_context(console.capture())) for console in consoles]
+        try:
+            yield
+        finally:
+            captures.close()
+            for console, capture in held:
+                console.file.write(capture.get())
+                console.file.flush()
+
+
 def approve_on_screen(model: "ScreenModel") -> None:
     """Let a person change and approve what the full screen shows, and return once they press Enter.
 
@@ -93,7 +112,8 @@ def approve_on_screen(model: "ScreenModel") -> None:
     from neatfile.review.screen import run_screen  # noqa: PLC0415
 
     try:
-        outcome = run_screen(model)
+        with held_messages():
+            outcome = run_screen(model)
     except (EOFError, OSError) as error:
         cause = [str(error)] if str(error) else []
         print_error(KEYBOARD_LOST_MESSAGE, *cause, KEYBOARD_LOST_HELP)

@@ -2,32 +2,40 @@
 
 from pathlib import Path
 
-from neatfile.models import LeftReason, ResolvedFile, RunPlan
+from neatfile.models import LeftReason, Project, ResolvedFile, RunPlan
 from neatfile.utils.paths import display_path
 from neatfile.views.result_trees import count_files, folder_label
+from neatfile.views.results import reason_lines
 
 from .file_list import ListRow
+from .project_picker import NO_PROJECT_LABEL
 
 WORTH_A_LOOK_GROUP = "Worth a look"
 READY_GROUP = "Ready"
 NO_FOLDER_GROUP = "No folder found, will stay put"
 NOT_FOUND_GROUP = "Not found"
+# The only group of files when a person chooses their projects, so a choice never moves a file
+ALL_FILES_GROUP = "Files"
 # The groups in the order the list shows them
-GROUPS = (WORTH_A_LOOK_GROUP, READY_GROUP, NO_FOLDER_GROUP, NOT_FOUND_GROUP)
+GROUPS = (ALL_FILES_GROUP, WORTH_A_LOOK_GROUP, READY_GROUP, NO_FOLDER_GROUP, NOT_FOUND_GROUP)
 
 SKIPPED_LABEL = "skipped"
 NO_CHANGE_LABEL = "no change"
+NO_FOLDER_LABEL = "no folder found"
 UNCHANGED_COUNT_LABEL = "{count} unchanged"
+UNASSIGNED_COUNT_LABEL = "{count} with no project"
 FILTER_LABEL = "filter hides {count}: {text}"
 
 RENAME_KEYS = "⏎ accept  esc cancel"
 FIND_FOLDER_KEYS = "⏎ choose  ↑↓ select  pgup pgdn page  esc cancel"
+CHOOSE_PROJECT_KEYS = "⏎ choose  ↑↓ select  type to narrow  esc cancel"
 FILTER_KEYS = "⏎ keep filter  ↑↓ select  esc clear"
 FILE_HINT = "⏎ File {count}"
 RENAME_FILES_HINT = "⏎ Rename {count}"
 NOTHING_INCLUDED_HINT = "⏎ Nothing included"
 CHOOSE_FOLDER_HINT = "←→ folder"
 FIND_FOLDER_HINT = "f find folder"
+CHOOSE_PROJECT_HINT = "p project"
 
 
 def has_name_clash(file: ResolvedFile) -> bool:
@@ -80,6 +88,7 @@ def list_keys(
     is_filtered: bool,
     selected: ResolvedFile | None,
     has_folder_choices: bool,
+    can_choose_project: bool,
 ) -> str:
     """Name the keys that do something in the list.
 
@@ -89,15 +98,18 @@ def list_keys(
         is_filtered (bool): Whether a filter hides files.
         selected (ResolvedFile | None): The selected file, or None when no file can be changed.
         has_folder_choices (bool): Whether the selected file can go to more than one folder.
+        can_choose_project (bool): Whether the run lets a person choose the project of each file.
 
     Returns:
         str: The hints, with two spaces between them.
     """
     apply_hint = FILE_HINT if sorts else RENAME_FILES_HINT
     hints = [apply_hint.format(count=change_count) if change_count else NOTHING_INCLUDED_HINT]
+    if can_choose_project and selected is not None:
+        hints.append(CHOOSE_PROJECT_HINT)
     if is_filtered:
         hints.append("esc clear filter")
-    if selected is not None:
+    if selected is not None and not selected.plan.needs_project:
         if has_folder_choices:
             hints.append(CHOOSE_FOLDER_HINT)
         hints.append("space skip" if selected.included else "space include")
@@ -127,33 +139,38 @@ def title_with_filter(title: str, *, filter_text: str, hidden_count: int) -> str
 class ReviewLabels:
     """Word everything the review screen says about the files of one run."""
 
-    def __init__(self, plan: RunPlan) -> None:
+    def __init__(self, plan: RunPlan, *, names_projects: bool) -> None:
         """Name the project, or the folder that all files are in.
 
         Args:
             plan (RunPlan): What was planned for every file.
+            names_projects (bool): Whether each row names its project, because files differ in it.
         """
         self._plan = plan
-        self._folder_names: dict[Path, str] = {}
+        self._names_projects = names_projects
+        self._folder_names: dict[tuple[Path, Project], str] = {}
         folders = {file.source.parent for file in plan.files}
         self._subject = ""
-        if plan.project is not None:
-            self._subject = plan.project.name
+        project = next((file.project for file in plan.files), None)
+        if project is not None:
+            self._subject = project.name
         elif len(folders) == 1:
             self._subject = folder_label(folders.pop(), None)
 
-    def folder(self, folder: Path) -> str:
+    def folder(self, folder: Path, *, project: Project) -> str:
         """Name a folder, working it out once because a large run shows few folders on many rows.
 
         Args:
             folder (Path): The folder's absolute path.
+            project (Project): The project of the file that goes there.
 
         Returns:
             str: The name, not yet safe to print.
         """
-        if folder not in self._folder_names:
-            self._folder_names[folder] = folder_label(folder, self._plan.project)
-        return self._folder_names[folder]
+        key = (folder, project)
+        if key not in self._folder_names:
+            self._folder_names[key] = folder_label(folder, project)
+        return self._folder_names[key]
 
     def file_row(self, file: ResolvedFile, *, index: int, group: str) -> ListRow:
         """Build the list row for one file.
@@ -170,6 +187,11 @@ class ReviewLabels:
         changes = file.changes
         current_name = file.plan.source.name
         new_name = file.destination.name if file.included else name_when_included(file)
+        needs_attention = has_name_clash(file)
+        project = ""
+        if self._names_projects:
+            needs_attention = file.included and bool(reason_lines(file))
+            project = file.plan.project.name if file.plan.project is not None else ""
         return ListRow(
             index=index,
             group=group,
@@ -177,7 +199,8 @@ class ReviewLabels:
             name=new_name if file.included else current_name,
             note=self._destination(file) if changes else "",
             status=self._status(file, changes=changes),
-            needs_attention=has_name_clash(file),
+            project=project,
+            needs_attention=needs_attention,
             date_text=file.plan.date_text if file.included else "",
             is_date_uncertain=date is not None and date.source.is_timestamp,
             filter_names=(current_name, new_name),
@@ -200,11 +223,14 @@ class ReviewLabels:
             for index, path in enumerate(self._plan.not_found, start=len(self._plan.files))
         ]
 
-    def title(self, *, unchanged_count: int, filter_text: str, hidden_count: int) -> str:
+    def title(
+        self, *, unchanged_count: int, unassigned_count: int, filter_text: str, hidden_count: int
+    ) -> str:
         """Say what is reviewed, and how many files the list leaves out.
 
         Args:
             unchanged_count (int): How many files are not listed because they do not change.
+            unassigned_count (int): How many files still have no project.
             filter_text (str): The filter, or an empty string for none.
             hidden_count (int): How many files the filter hides.
 
@@ -216,21 +242,27 @@ class ReviewLabels:
             parts.insert(0, self._subject)
         if unchanged_count:
             parts.append(UNCHANGED_COUNT_LABEL.format(count=unchanged_count))
+        if unassigned_count:
+            parts.append(UNASSIGNED_COUNT_LABEL.format(count=unassigned_count))
         return title_with_filter(
             " · ".join(parts), filter_text=filter_text, hidden_count=hidden_count
         )
 
-    @staticmethod
-    def _status(file: ResolvedFile, *, changes: bool) -> str:
+    def _status(self, file: ResolvedFile, *, changes: bool) -> str:
         """Say why a file does not change, unless its group already does."""
-        if changes or file.decision.left is LeftReason.NO_FOLDER:
+        if changes:
             return ""
+        if file.decision.left is LeftReason.NO_PROJECT:
+            return NO_PROJECT_LABEL
+        if file.decision.left is LeftReason.NO_FOLDER:
+            return NO_FOLDER_LABEL if self._names_projects else ""
         return NO_CHANGE_LABEL if file.included else SKIPPED_LABEL
 
     def _destination(self, file: ResolvedFile) -> str:
         """Say which folder a file goes to, in a run that sorts."""
-        if self._plan.project is None:
+        project = file.plan.project
+        if project is None:
             return ""
         if file.decision.folder == file.plan.source.parent:
             return "stays here"
-        return self.folder(file.decision.folder)
+        return self.folder(file.decision.folder, project=project)

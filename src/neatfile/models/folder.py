@@ -7,6 +7,7 @@ from pathlib import Path
 from nclutils import pp
 
 from neatfile.constants import MATCHING_STOPWORDS, NEATFILE_IGNORE_NAME, NEATFILE_NAME, FolderType
+from neatfile.utils.paths import path_exists
 from neatfile.utils.strings import (
     remove_inner_apostrophes,
     strip_special_chars,
@@ -46,12 +47,22 @@ class Folder:
 
     @functools.cached_property
     def is_ignored(self) -> bool:
-        """Report whether a `.neatfileignore` marker excludes this folder from matching.
+        """Report whether files must not go to this folder.
 
         Returns:
-            bool: True when the folder holds a `.neatfileignore` file.
+            bool: True when the folder holds a `.neatfileignore` file, or cannot be entered, because
+                then no file can go there.
         """
-        return (self.path / NEATFILE_IGNORE_NAME).exists()
+        marker = self.path / NEATFILE_IGNORE_NAME
+        try:
+            return path_exists(marker)
+        except OSError as error:
+            pp.warning(
+                display_text(
+                    f"Ignoring {self.path}: expected a folder that can be entered ({error})"
+                )
+            )
+            return True
 
     @functools.cached_property
     def resolved_path(self) -> Path:

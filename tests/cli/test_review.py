@@ -7,11 +7,13 @@ from pathlib import Path
 import cappa
 import pytest
 from cappa.base import invoke
+from nclutils import pp
 
 from neatfile.approval import CLOSED_WITHOUT_CHANGES_MESSAGE, KEYBOARD_LOST_MESSAGE
 from neatfile.cli import STOPPED_MESSAGE, NeatFile, configure_output, main
 from neatfile.commands import STOPPED_WITHOUT_CHANGES_MESSAGE
 from neatfile.features import committing, journal_path, read_journal
+from neatfile.review import ScreenModel, ScreenOutcome
 from neatfile.views.results import PUT_BACK_HINT
 
 CLEAN_ARGS = ["--date-format", "", "--separator", "dash"]
@@ -268,3 +270,27 @@ def test_ctrl_c_anywhere_else_ends_without_a_script_line(mocker, capsys):
     assert error.value.code == 1
     assert STOPPED_MESSAGE in output.err
     assert not output.out
+
+
+@pytest.mark.parametrize("error", [None, OSError(5, "Input/output error")])
+def test_messages_wait_until_the_screen_closes(create_file, press_on_screen, mocker, capsys, error):
+    """Verify nothing prints over the screen, and nothing said meanwhile is lost."""
+    file = create_file("foo bar.txt")
+    press_on_screen()
+    shown_while_open: list[str] = []
+
+    def run_screen(_model: ScreenModel) -> ScreenOutcome:
+        pp.warning("held warning")
+        pp.info("held note")
+        shown_while_open.append("".join(capsys.readouterr()))
+        if error is not None:
+            raise error
+        return ScreenOutcome.CLOSE
+
+    mocker.patch("neatfile.review.screen.run_screen", autospec=True, side_effect=run_screen)
+
+    run("clean", str(file), *CLEAN_ARGS)
+
+    shown = "".join(capsys.readouterr())
+    assert shown_while_open == [""]
+    assert shown.count("held warning") == shown.count("held note") == 1

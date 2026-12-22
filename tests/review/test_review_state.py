@@ -26,7 +26,6 @@ from neatfile.review import (
     ScreenOutcome,
 )
 from neatfile.review.file_details import PATH_NOT_FOUND_MESSAGE, UNUSABLE_NAME_MESSAGE
-from neatfile.review.folder_search import MAX_SHOWN_FOLDERS
 from neatfile.review.layout import DETAILS_TITLE, SIDE_BY_SIDE_COLUMNS
 from neatfile.review.review_labels import (
     CHOOSE_FOLDER_HINT,
@@ -41,9 +40,19 @@ from neatfile.review.review_labels import (
     SKIPPED_LABEL,
     UNCHANGED_COUNT_LABEL,
 )
+from neatfile.review.search_list import MAX_SHOWN_ENTRIES
 from neatfile.views.results import LEFT_REASON_MESSAGES, NUMBERED_MESSAGE
 from neatfile.views.text import UNICODE_SYMBOLS
-from tests.review.conftest import draw, group_of, key_line, list_pane, press_all, selected_line
+from tests.review.conftest import (
+    draw,
+    erase_all,
+    group_of,
+    key_line,
+    list_pane,
+    press_all,
+    selected_line,
+    type_text,
+)
 from tests.review.key_press_work import MAX_CALLS_PER_ADDED_FILE, calls_per_added_file, count_calls
 
 FOLDERS = [
@@ -70,14 +79,6 @@ def project(tmp_path):
 
 
 @pytest.fixture
-def inbox(tmp_path):
-    """Return the folder the planned files are in."""
-    folder = tmp_path / "inbox"
-    folder.mkdir()
-    return folder.resolve()
-
-
-@pytest.fixture
 def plan_file(inbox, project):
     """Return a function that plans one file, matched to folders named from the project root."""
 
@@ -97,6 +98,7 @@ def plan_file(inbox, project):
             ),
             tied_count=tied,
             needs_folder=sorts and not folders,
+            project=project if sorts else None,
         )
 
     return _plan_file
@@ -112,23 +114,12 @@ def review(project):
                 files=files,
                 not_found=tuple(not_found),
                 ignored_count=0,
-                project=project if sorts else None,
+                sorts=sorts,
                 cleans=cleans,
-            ),
-            keep_backup=True,
+            )
         )
 
     return _review
-
-
-def type_text(state, text):
-    """Type text one character at a time."""
-    press_all(state, *("space" if character == " " else character for character in text))
-
-
-def erase_all(state):
-    """Empty a text field, from any cursor position."""
-    press_all(state, "end", *["backspace"] * 300)
 
 
 def details(state):
@@ -439,7 +430,7 @@ def test_selected_found_folder_is_always_visible(review, plan_file, project, wid
 
     folder = state.decisions[0].folder.name
     assert any(UNICODE_SYMBOLS.selected in line and folder in line for line in lines)
-    assert sum("Extra" in line for line in lines) <= MAX_SHOWN_FOLDERS
+    assert sum("Extra" in line for line in lines) <= MAX_SHOWN_ENTRIES
 
 
 @pytest.mark.parametrize(
@@ -479,7 +470,7 @@ def test_found_folders_fill_a_screen_that_grows(review, plan_file, project):
 
     lines = draw(state, width=120, height=40)
 
-    assert sum("Extra" in line for line in lines) == MAX_SHOWN_FOLDERS
+    assert sum("Extra" in line for line in lines) == MAX_SHOWN_ENTRIES
     assert any(UNICODE_SYMBOLS.selected in line and "Extra 19" in line for line in lines)
 
 

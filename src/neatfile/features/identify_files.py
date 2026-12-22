@@ -10,7 +10,7 @@ from nclutils import pp
 
 from neatfile.config import Config
 from neatfile.constants import ALWAYS_IGNORE_FILES_REGEXES
-from neatfile.utils.paths import PathMatcher, display_path
+from neatfile.utils.paths import PathMatcher, display_path, path_exists
 from neatfile.utils.text import display_text
 
 
@@ -126,7 +126,16 @@ def _process_path(path: Path, search: _Search, *, config: Config, max_depth: int
         config (Config): The settings that hold the ignore rules
         max_depth (int): Deepest directory level to collect files from
     """
-    if not path.exists():
+    try:
+        exists = path_exists(path)
+    except OSError as error:
+        pp.warning(
+            display_text(
+                f"Skipping {display_path(path)}: expected a path that can be read ({error})"
+            )
+        )
+        exists = False
+    if not exists:
         search.not_found.append(path)
         return
 

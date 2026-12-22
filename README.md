@@ -109,6 +109,8 @@ Clean the names of all files in a folder and sort the files into the project:
 neatfile process --project=work ~/Downloads
 ```
 
+If the files belong to different projects, leave out `--project`. Then you [choose a project for each file](#choose-a-project-for-each-file) on the review screen.
+
 neatfile opens the [review screen](#the-review-screen) with every planned change. No file changes until you press Enter. Then neatfile reports what it did:
 
 ```console
@@ -133,6 +135,9 @@ Other common commands:
 ```bash
 # Clean names and leave the files in their folder
 neatfile clean *.txt
+
+# Choose a project for each file, then clean and sort the files
+neatfile process ~/Downloads
 
 # Sort one file and keep its name
 neatfile sort --project=work contract.pdf
@@ -200,7 +205,7 @@ The list has these groups:
 -   `No folder found, will stay put`: no folder matches the name. The file stays as it is. Press `f` to choose a folder, or Space to clean its name in its own folder.
 -   `Not found`: a path in your command does not exist.
 
-A filled circle (`●`) marks a file that changes, and an empty circle (`○`) marks a file that does not. An `!` means that the name was taken, so the file gets a number or replaces an existing file. A `~` before a date means that the date comes from the created or modified date of the file, because neatfile found no better one.
+A filled circle (`●`) marks a file that changes, and an empty circle (`○`) marks a file that does not. In these groups, an `!` means that the name was taken, so the file gets a number or replaces an existing file. A `~` before a date means that the date comes from the created or modified date of the file, because neatfile found no better one.
 
 | Key | Action |
 | --- | --- |
@@ -209,6 +214,7 @@ A filled circle (`●`) marks a file that changes, and an empty circle (`○`) m
 | Left, Right | Choose a different folder for the file |
 | Space | Skip the file, or include it again |
 | `e` | Edit the new name |
+| `p` | Choose the project of the file, if you did not use `--project` |
 | `f` | Search for a folder in the project. Type words from its path, select it with Up, Down, Page Up, or Page Down, and press Enter |
 | `/` | Show only the files whose old or new name contains the text that you type |
 | `q`, Esc | Close the screen and change nothing. If a filter is on, Esc clears the filter first. |
@@ -218,6 +224,37 @@ The last folder choice is `stay here`. The file gets its new name but stays in i
 `undo` has a [screen of its own](#undo). Both screens need a terminal of at least 60 columns by 16 rows. In a smaller terminal, or one that cannot redraw its screen (`TERM=dumb`), neatfile prints the planned changes and asks one question: `Apply these changes? [y/N]`.
 
 If the output goes to a terminal but neatfile cannot read keys, it changes nothing and exits with code 1. Add `--yes` to apply the changes without a question.
+
+### Choose a project for each file
+
+If you run `sort` or `process` in a terminal without `--project`, the screen opens with `no project` beside every file. Press `p` to choose a project for the selected file. The new name and the folder show immediately.
+
+```text
+╭─ Downloads · 4 files · 2 with no project ────────────────────────────────────╮
+│ Files 4                                                                      │
+│   ○  IMG_4431.jpg                                    no project              │
+│   ●  2025-03-03-invoice-acme.pdf                     work › finance/invoices │
+│ › ●  2025-04-04-school-form.pdf                      home › kids/school      │
+│   ○  tax notes.pdf                                   no project              │
+╰───────────────────────────────────────────────────────────────────── 3 of 4 ─╯
+╭─ Details ────────────────────────────────────────────────────────────────────╮
+│ Now      school form april 4 2025.pdf                                        │
+│ Project                                                                      │
+│ › home  ~/Documents/home                                                     │
+│   work  ~/work                                                               │
+│   no project                                                                 │
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ⏎ choose  ↑↓ select  type to narrow  esc cancel
+```
+
+Type a part of a project's name to make the list shorter, then press Enter. For a file without a project, the list starts on the project that you chose last. For other files, it starts on the project of the file. To give the next file without a project the same one, press Down, `p`, and Enter.
+
+-   Each file gets the name and date settings of its own project.
+-   A file without a project keeps its name and stays where it is. To remove a project from a file, choose `no project`.
+-   If no folder in the project matches, the file stays as it is. Press `f` to choose a folder, or Space to clean its name in its own folder.
+-   A name that you type with `e` stays with the file when you choose a different project. A folder that you choose does not.
+-   All files are in one list. An `!` marks each file to look at before you press Enter. The details show the reason, such as equal matches, a date that can be read in two ways, or a name that is taken.
+-   If a project has an invalid setting or its folder is missing, the list shows the problem when you choose it. You can still use the other projects.
 
 ## Use neatfile in scripts
 
@@ -229,6 +266,7 @@ If the output of `clean`, `sort`, `process`, or `undo` goes to a file or a pipe,
 -   Paths are absolute. In a path, a tab prints as `\t`, a line break as `\n` or `\r`, and a backslash as `\\`. On Windows, paths print unchanged.
 -   Messages and errors go to standard error.
 -   With `--dry-run`, the lines show the planned changes.
+-   `sort` and `process` need `--project` if the review screen cannot open: with `--yes` or `--dry-run`, when the output is not a terminal, and in a terminal that is too small, cannot redraw its screen, or cannot read keys. Without it, they stop with exit code 1.
 -   `undo` needs `--yes`, or it stops with exit code 1. Its lines have the path before the undo first.
 -   `history` prints one line for each run: the time, the command, the number of files, and each folder that the files came from. Tabs separate the fields, and folders have the same escapes.
 
@@ -250,7 +288,7 @@ exit "$exit_code"
 
 | Exit code | Meaning |
 | --- | --- |
-| 0 | Every file changed, needed no change, or was skipped by you. Also when you close the screen or answer no. |
+| 0 | Every file changed, needed no change, was skipped by you, or was left by you without a project. Also when you close the screen or answer no. |
 | 1 | At least one file failed, was not found, or stayed because no single folder matched. Also when no files were found, `undo` could not put a file back, the settings or the undo journal have an error, or neatfile could not read keys to ask you. Also when Ctrl-C, `SIGTERM`, or `SIGHUP` stopped the run. While files move, neatfile first finishes the current file. |
 | 2 | The command line is wrong, such as an unknown option or a missing value. |
 
@@ -266,7 +304,7 @@ The value of `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, or `XDG_STATE_HOME` must be an 
 
 To see every setting, its value, and where you changed it, run `neatfile config`. Add `--project=NAME` to include the settings of a project.
 
-You can also set preferences for a single project in the configuration file.
+You can also set preferences for a single project in the configuration file. If you choose projects on the review screen, neatfile finds the files before it knows their projects. Then only the top-level values of `ignore_dotfiles`, `ignore_file_regex`, and `ignored_files` have an effect.
 
 Values are set in the following order of precedence, highest first:
 
@@ -388,6 +426,7 @@ user_terms = []
 # how to organize files into a directory tree.
 [projects]
     # Replace project_name with a name of your choice. Use it on the command line: --project=project_name
+    # In a terminal, `sort` and `process` also work without --project. You then choose a project for each file.
     [projects.project_name]
         # The path to the project's directory
         path = ""

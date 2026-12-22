@@ -11,8 +11,9 @@ from cappa.base import invoke
 
 from neatfile import constants
 from neatfile.approval import CLOSED_WITHOUT_CHANGES_MESSAGE, CONFIRMATION_NO_INPUT_MESSAGE
-from neatfile.cli import NO_DATE_FORMAT_MESSAGE, NeatFile, configure_output
+from neatfile.cli import NeatFile, configure_output
 from neatfile.commands import NO_FILES_MESSAGE
+from neatfile.config import NO_DATE_FORMAT_MESSAGE
 from neatfile.features import journal_path, read_journal
 from tests.cli.conftest import run_cli
 from tests.metadata_files import pdf_with_creation_date
@@ -559,6 +560,23 @@ def test_missing_path_does_not_stop_the_run(create_file, capsys):
     assert code == 1
     assert file.with_name("foo-bar.txt").exists()
     assert "nope.txt" in capsys.readouterr().err
+
+
+def test_path_in_a_locked_folder_does_not_stop_the_run(tmp_path, create_file, capsys):
+    """Verify the other files are renamed when a path cannot be checked, and the reason is shown."""
+    file = create_file("foo bar.txt")
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0)
+
+    try:
+        code = run_cli(["clean", str(locked / "secret.txt"), str(file), *CLEAN_ARGS])
+    finally:
+        locked.chmod(0o700)
+
+    assert code == 1
+    assert file.with_name("foo-bar.txt").exists()
+    assert "Permission denied" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("dry_run_args", [[], ["--dry-run"]], ids=["real", "dry-run"])

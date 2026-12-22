@@ -74,7 +74,6 @@ def apply_changes(
     *,
     not_found: Sequence[Path],
     recorder: RunRecorder | None,
-    keep_backup: bool,
     progress_label: str = "Moving",
     interrupt: InterruptFlag | None = None,
 ) -> RunResult:
@@ -89,7 +88,6 @@ def apply_changes(
         files (Sequence[ResolvedFile]): Every resolved file of the run, in the order to move them.
         not_found (Sequence[Path]): Paths named on the command line that do not exist.
         recorder (RunRecorder | None): The open journal, or None to record nothing.
-        keep_backup (bool): Back up a different file that a move would replace.
         progress_label (str): What the line that shows the progress of a slow run calls the moves.
         interrupt (InterruptFlag | None): The flag of a `stop_between_files` block that the caller
             keeps open until the result is reported, or None to handle Ctrl-C only here.
@@ -125,7 +123,11 @@ def apply_changes(
             # A file can appear here after planning, so ask the disk rather than the plan
             replaced = holds_other_file(destination, source=source, exists=path_exists)
             try:
-                backup = move_file(source=source, destination=destination, keep_backup=keep_backup)
+                backup = move_file(
+                    source=source,
+                    destination=destination,
+                    keep_backup=file.plan.keep_backup,
+                )
             except (OSError, ValueError) as error:
                 failed.append(FailedFile(path=source, reason=_failure_reason(error)))
                 continue

@@ -12,7 +12,6 @@ from rich.console import Console
 
 from neatfile import constants
 from neatfile.cli import (
-    PROJECT_FOLDER_NOT_FOUND_MESSAGE,
     TREE_NO_PROJECT_MESSAGE,
     NeatFile,
     configure_output,
@@ -20,6 +19,7 @@ from neatfile.cli import (
 from neatfile.config import PROJECT_NOT_FOUND_MESSAGE
 from neatfile.constants import NEATFILE_IGNORE_NAME, NEATFILE_NAME, ProjectType
 from neatfile.models import Project
+from neatfile.projects import PROJECT_FOLDER_NOT_FOUND_MESSAGE
 from neatfile.views.project_tree import IGNORED_LABEL, describe_folder_count, print_project_tree
 
 ESCAPE_SEQUENCE = re.compile(r"\x1b\][^\x1b]*\x1b\\|\x1b\[[0-9;]*m")

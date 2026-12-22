@@ -193,6 +193,13 @@ class RunOptions:
     file_search_depth: int = 1
     planning_flags: tuple[str, ...] = ()
 
+    @property
+    def option_needing_date_format(self) -> str | None:
+        """Return the date option in use, which does nothing without a date format, or None."""
+        if self.date_only:
+            return "--date-only"
+        return None if self.date is None else "--date"
+
 
 _SETTING_NAMES: tuple[str, ...] = tuple(
     field.name for field in fields(Config) if field.name != "project"
@@ -207,6 +214,9 @@ _DEFAULT_PROJECT_TYPE = ProjectType.FOLDER
 _PROJECT_KEYS = ("path", "depth", "type")
 # A label the sample configuration documents and nothing reads
 _PROJECT_LABEL_KEY = "name"
+NO_DATE_FORMAT_MESSAGE = "{flag} needs a date format."
+ADD_DATE_FORMAT_HELP = "Add one to the command, such as -f %Y-%m-%d"
+UNREADABLE_DATE_MESSAGE = "--date cannot be {date}."
 PROJECT_NOT_FOUND_MESSAGE = "There is no project named {project_name}."
 
 
@@ -769,6 +779,26 @@ class _SettingResolver:
         return Config(**values, project=project), errors
 
 
+def describe_invalid_settings(errors: Iterable[InvalidSetting | str], *, project_name: str) -> str:
+    """Say on one line what is wrong with the settings of a project.
+
+    Args:
+        errors (Iterable[InvalidSetting | str]): The problems, as in `ConfigError.errors`.
+        project_name (str): The project, whose settings are named without their section.
+
+    Returns:
+        str: The problems, safe to print.
+    """
+    prefix = f"projects.{toml_key(project_name)}."
+    return "; ".join(
+        f"{error.key.removeprefix(prefix)} {describe_invalid_value(error)}, "
+        f"expected {display_text(error.expected)}"
+        if isinstance(error, InvalidSetting)
+        else error.splitlines()[0]
+        for error in errors
+    )
+
+
 def _list_projects(
     sections: Mapping[str, _ProjectSection], *, selected: ProjectConfig | None
 ) -> tuple[tuple[ProjectConfig, ...], dict[str, str]]:
@@ -789,13 +819,7 @@ def _list_projects(
         if built is not None:
             projects[name] = built
             continue
-        prefix = f"projects.{toml_key(name)}."
-        problems[name] = "; ".join(
-            f"{error.key.removeprefix(prefix)} {describe_invalid_value(error)}, "
-            f"expected {display_text(error.expected)}"
-            for error in errors
-            if isinstance(error, InvalidSetting)
-        )
+        problems[name] = describe_invalid_settings(errors, project_name=name)
     return tuple(projects[name] for name in sorted(projects, key=str.casefold)), problems
 
 
