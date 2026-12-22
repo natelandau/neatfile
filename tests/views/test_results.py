@@ -28,6 +28,7 @@ from neatfile.models import (
 )
 from neatfile.views.result_trees import ReportKind
 from neatfile.views.results import (
+    CLEANED_COUNT_LABEL,
     CLEANED_LABEL,
     LEFT_REASON_MESSAGES,
     NAME_UNCHANGED_MESSAGE,
@@ -667,7 +668,7 @@ def test_summary_lists_cleaned_files_after_the_projects(tmp_path, project):
     ]
     assert places == sorted(places)
     assert "2 files" in lines[0]
-    assert "1 cleaned" in lines[0]
+    assert CLEANED_COUNT_LABEL.format(count=1) in lines[0]
 
 
 def test_cleaned_files_are_apart_from_the_folders_of_one_project(tmp_path, project):
@@ -689,6 +690,22 @@ def test_cleaned_files_are_apart_from_the_folders_of_one_project(tmp_path, proje
     assert not any("Finance/" in line for line in after_label)
 
 
+def test_old_names_of_cleaned_files_in_several_folders_do_not_wrap(tmp_path, project):
+    """Verify a long old name is shortened to fit below the folder it is in."""
+    filed = _in_project(
+        _changed(_resolved(tmp_path / "a.txt", project.path / "Finance/b.txt")), project=project
+    )
+    cleaned = _changed(
+        _resolved(Path("/x/in") / f"{'other name ' * 20}.txt", Path("/x/in/tidy.txt")),
+        _resolved(Path("/x/out/D.txt"), Path("/x/out/d.txt")),
+    )
+    result = replace(filed, changed=(*filed.changed, *cleaned.changed))
+
+    lines = _render(result, sorts=True, width=80).splitlines()
+
+    assert next(line for line in lines if "tidy.txt" in line).endswith("name .txt")
+
+
 def test_summary_of_cleaned_files_alone_matches_clean(tmp_path, project):
     """Verify a run that only cleaned files never says that it filed them."""
     cleaned = _changed(_resolved(tmp_path / "A b.txt", tmp_path / "a-b.txt"))
@@ -704,6 +721,13 @@ def test_summary_of_cleaned_files_alone_matches_clean(tmp_path, project):
     output = _render(replace(cleaned, left=left), sorts=True)
 
     assert output.startswith(_render(cleaned))
+
+
+def test_clean_only_run_stopped_before_its_first_change_matches_clean():
+    """Verify a run that would only clean never says that it files, also when nothing changed."""
+    result = RunResult(changed=(), left=(), failed=(), interrupted=True, untouched_count=1)
+
+    assert _render(result, sorts=True) == _render(result)
 
 
 def test_stopped_run_with_cleaned_files_counts_every_change(tmp_path, project):

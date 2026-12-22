@@ -20,13 +20,13 @@ from rich.traceback import install
 from neatfile import constants
 from neatfile.config import (
     ADD_DATE_FORMAT_HELP,
-    NO_DATE_FORMAT_MESSAGE,
     UNREADABLE_DATE_MESSAGE,
     Config,
     ConfigError,
     RunOptions,
     Settings,
     choice_names,
+    date_format_problem,
     describe_projects,
     join_with_or,
     load_settings,
@@ -214,10 +214,10 @@ def _require_date_format(config: Config, options: RunOptions) -> None:
     Raises:
         cappa.Exit: If one of the options is given and `date_format` is empty.
     """
-    flag = options.option_needing_date_format
-    if flag is not None and not config.date_format:
+    problem = date_format_problem(config=config, options=options)
+    if problem is not None:
         print_error(
-            NO_DATE_FORMAT_MESSAGE.format(flag=flag),
+            problem,
             ADD_DATE_FORMAT_HELP,
             f"To use it every time, set date_format in {constants.USER_CONFIG_PATH}",
         )

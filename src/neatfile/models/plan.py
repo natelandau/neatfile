@@ -86,7 +86,8 @@ class FilePlan:
             already sits in a tied folder has no tie.
         needs_folder (bool): Whether the run sorts and no folder matches.
         project (Project | None): The project the file is matched to, if any.
-        needs_project (bool): Whether the run sorts and nobody has chosen a project for the file.
+        needs_project (bool): Whether the file stays untouched until a person chooses a project for
+            it, or cleans it without one.
         keep_backup (bool): Whether a different file that the change replaces is backed up.
     """
 

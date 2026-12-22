@@ -37,7 +37,7 @@ NOTHING_INCLUDED_HINT = "⏎ Nothing included"
 CHOOSE_FOLDER_HINT = "←→ folder"
 FIND_FOLDER_HINT = "f find folder"
 CHOOSE_PROJECT_HINT = "p project"
-CLEAN_ONLY_HINT = "space clean only"
+CLEAN_ONLY_HINT = f"space {CLEAN_ONLY_LABEL}"
 RENAME_HINT = "e rename"
 
 
@@ -87,32 +87,27 @@ def name_when_included(file: ResolvedFile) -> str:
 def list_keys(
     *,
     change_count: int,
-    sorts: bool,
+    apply_hint: str,
     is_filtered: bool,
     selected: ResolvedFile | None,
     has_folder_choices: bool,
     can_choose_project: bool,
     can_clean_only: bool,
-    has_clean_only_changes: bool,
 ) -> str:
     """Name the keys that do something in the list.
 
     Args:
         change_count (int): How many files Enter changes.
-        sorts (bool): Whether the run files into folders.
+        apply_hint (str): What Enter does, with a place for the count.
         is_filtered (bool): Whether a filter hides files.
         selected (ResolvedFile | None): The selected file, or None when no file can be changed.
         has_folder_choices (bool): Whether the selected file can go to more than one folder.
         can_choose_project (bool): Whether the run lets a person choose the project of each file.
         can_clean_only (bool): Whether a file without a project can be cleaned.
-        has_clean_only_changes (bool): Whether Enter also changes files that go to no project.
 
     Returns:
         str: The hints, with two spaces between them.
     """
-    apply_hint = RENAME_FILES_HINT
-    if sorts:
-        apply_hint = APPLY_HINT if has_clean_only_changes else FILE_HINT
     hints = [apply_hint.format(count=change_count) if change_count else NOTHING_INCLUDED_HINT]
     if can_choose_project and selected is not None:
         hints.append(CHOOSE_PROJECT_HINT)

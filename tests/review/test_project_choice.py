@@ -170,15 +170,16 @@ def test_picked_folder_is_dropped_when_the_project_changes(review, project_roots
     assert state.decisions[0].folder == inbox
 
 
-def test_typed_name_survives_project_changes(review):
-    """Verify a name somebody typed is used in whatever project the file ends up."""
+@pytest.mark.parametrize("last_choice", ["work", CLEAN_ONLY_LABEL])
+def test_typed_name_survives_project_changes(review, last_choice):
+    """Verify a name somebody typed is used wherever the file ends up."""
     state = review(BUDGET)
     choose(state, "home")
     rename(state, "mine.pdf")
 
     choose(state, NO_PROJECT_LABEL)
     assert state.decisions[0].name == BUDGET
-    choose(state, "work")
+    choose(state, last_choice)
 
     assert state.decisions[0].name == "mine.pdf"
 
@@ -413,17 +414,6 @@ def test_clean_only_replaces_the_project(review, inbox):
     assert state.files[0].destination == inbox / "budget report.pdf"
 
 
-def test_clean_only_keeps_a_typed_name(review, inbox):
-    """Verify a typed name stays when the file leaves its project."""
-    state = review(BUDGET)
-    choose(state, "home")
-    rename(state, "mine.pdf")
-
-    choose(state, CLEAN_ONLY_LABEL)
-
-    assert state.files[0].destination == inbox / "mine.pdf"
-
-
 def test_clean_only_file_with_a_clean_name_says_so(review):
     """Verify a person sees why the file they chose does not change."""
     state = review(UNMATCHED)
@@ -561,3 +551,28 @@ def test_key_line_says_what_space_and_enter_do(review):
 
     press_all(state, "down", "space")
     assert APPLY_HINT.format(count=2) in key_line(state)
+
+
+def test_remembered_name_is_offered_for_an_untouched_file(review, inbox):
+    """Verify the name field shows the name that Space would give the file."""
+    state = review(BUDGET)
+    rename(state, "mine.pdf")
+    state.press("space")
+    assert not state.files[0].changes
+
+    press_all(state, "e", "enter")
+
+    assert state.files[0].destination == inbox / "mine.pdf"
+
+
+def test_typing_the_current_name_forgets_the_remembered_one(review, inbox):
+    """Verify a person can take back a typed name, so Space cleans the name again."""
+    state = review(BUDGET)
+    rename(state, "mine.pdf")
+    state.press("space")
+
+    rename(state, BUDGET)
+    assert not state.files[0].changes
+    state.press("space")
+
+    assert state.files[0].destination == inbox / "budget report.pdf"

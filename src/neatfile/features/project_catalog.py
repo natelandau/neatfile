@@ -7,9 +7,9 @@ from typing import TYPE_CHECKING
 
 from neatfile.config import (
     ADD_DATE_FORMAT_HELP,
-    NO_DATE_FORMAT_MESSAGE,
     UNREADABLE_DATE_MESSAGE,
     ConfigError,
+    date_format_problem,
     describe_invalid_settings,
 )
 from neatfile.constants import Mode
@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
     from datefind import FoundDate
 
-    from neatfile.config import Config, RunOptions, Settings
+    from neatfile.config import RunOptions, Settings
     from neatfile.models import FilePlan, Project
 
 UNUSABLE_PROJECT_MESSAGE = "Project {name} cannot be used: {problem}"
@@ -152,7 +152,7 @@ class ProjectCatalog:
             UnusableSettingsError: If a date option needs a date format and the settings have none.
         """
         config = self._settings.config
-        problem = self._date_format_problem(config)
+        problem = date_format_problem(config=config, options=self._options)
         if problem is not None:
             raise UnusableSettingsError(problem, ADD_DATE_FORMAT_HELP)
         return plan_file(
@@ -181,13 +181,6 @@ class ProjectCatalog:
                 return ()
         return tuple(problems)
 
-    def _date_format_problem(self, config: Config) -> str | None:
-        """Say that a date option of the run needs a date format, or return None when it has one."""
-        flag = self._options.option_needing_date_format
-        if flag is None or config.date_format:
-            return None
-        return NO_DATE_FORMAT_MESSAGE.format(flag=flag)
-
     def _open(self, name: str) -> _OpenedProject:
         """Load a project, or raise the error from the first time it could not be used."""
         if name not in self._opened:
@@ -213,7 +206,7 @@ class ProjectCatalog:
 
         override_date: FoundDate | None = None
         if self._mode.cleans:
-            format_problem = self._date_format_problem(settings.config)
+            format_problem = date_format_problem(config=settings.config, options=self._options)
             if format_problem is not None:
                 raise _unusable_project(name, format_problem, ADD_DATE_FORMAT_HELP)
             override_date = parse_date_option(self._options.date, config=settings.config)
