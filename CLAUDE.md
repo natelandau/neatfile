@@ -11,6 +11,7 @@ Run every check through duty, not the tool directly (`pytest`, `typos`, `prek`, 
 | Tests with coverage | `uv run duty test` |
 | All linters, including the format check | `uv run duty lint` |
 
+- In a Claude Code sandbox, `uv` fails with `Could not acquire lock` unless `UV_CACHE_DIR` and `PREK_HOME` point under `$TMPDIR`; set them in the local settings' `env` block, never by making `~/.cache/uv` writable.
 - Extra pytest arguments (`uv run duty test -k name`) bypass the cache and always run.
 - A gate that prints `already passed on` passed on this content. Treat it as passed; do not rerun the tool to confirm.
 - Before adding, changing, or scoping a gate in `duties.py`, run `uv run gate-cache --skill` and follow it.
