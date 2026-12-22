@@ -2,19 +2,44 @@
 
 import json
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from nclutils import pp
 
 from neatfile import constants
-from neatfile.config import Config, load_config
+from neatfile.config import Config, load_settings
+from neatfile.review import ScreenModel, ScreenOutcome
+from neatfile.views.terminal import Terminal
 
 # Anchor the test model to the repo so pytest launched from any cwd reuses one download.
 os.environ.setdefault(
     "NEATFILE_MODEL_DIR", str(Path(__file__).resolve().parent.parent / ".cache" / "models")
 )
+
+
+def load_config(
+    *,
+    config_paths: Sequence[Path] | None = None,
+    environ: Mapping[str, str] | None = None,
+    project_name: str | None = None,
+    cli_overrides: Mapping[str, object] | None = None,
+) -> Config:
+    """Build the settings alone, for a test that does not check where they came from.
+
+    Takes the arguments of `load_settings` and raises its errors.
+
+    Returns:
+        Config: The resolved settings.
+    """
+    return load_settings(
+        config_paths=config_paths,
+        environ=environ,
+        project_name=project_name,
+        cli_overrides=cli_overrides,
+    ).config
 
 
 def _render_project_section(name: str, *, path: Path, settings: Mapping[str, object]) -> str:
@@ -209,9 +234,77 @@ def create_file(tmp_path: Path) -> Callable[[str, str | None, str | None], Path]
     return _inner
 
 
+@pytest.fixture
+def case_blind_folder(tmp_path: Path) -> Path:
+    """Return the folder `Docs`, on a disk where `docs` names it too, or skip the test.
+
+    Returns:
+        Path: The folder, directly inside `tmp_path`.
+    """
+    folder = tmp_path / "Docs"
+    folder.mkdir()
+    if not (tmp_path / "docs").exists():
+        pytest.skip("the disk tells letter case apart")
+    return folder
+
+
+@pytest.fixture(autouse=True)
+def isolate_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Point `~` at a temporary path, because neatfile expands it each time it reads a path."""
+    monkeypatch.setenv("HOME", str(tmp_path / "user_home"))
+
+
 @pytest.fixture(autouse=True)
 def isolate_state_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Point the state folder at a temporary path so no test writes to the real one."""
     state_dir = tmp_path / "state"
     monkeypatch.setattr(constants, "STATE_DIR", state_dir)
     return state_dir
+
+
+@pytest.fixture
+def use_terminal(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
+    """Return a function that makes neatfile see a terminal with the given differences from a roomy one."""
+
+    def _use_terminal(**changes: bool | int) -> None:
+        terminal = replace(
+            Terminal(
+                output_is_terminal=True, can_read_keys=True, columns=120, rows=40, is_dumb=False
+            ),
+            **changes,
+        )
+        monkeypatch.setattr("neatfile.commands.detect_terminal", lambda: terminal)
+        monkeypatch.setattr("neatfile.undo_commands.detect_terminal", lambda: terminal)
+
+    return _use_terminal
+
+
+@pytest.fixture(autouse=True)
+def no_keyboard_device(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep tests from reading answers from the developer's real terminal."""
+    monkeypatch.setattr("neatfile.approval.open_keyboard", lambda: None)
+
+
+@pytest.fixture
+def press_on_screen(
+    monkeypatch: pytest.MonkeyPatch, use_terminal: Callable[..., None]
+) -> Callable[..., list[ScreenModel]]:
+    """Return a function that opens a terminal where a person presses the given keys."""
+    use_terminal()
+    opened: list[ScreenModel] = []
+
+    def _press_on_screen(*keys: str | Exception) -> list[ScreenModel]:
+        def run_screen(model: ScreenModel) -> ScreenOutcome:
+            opened.append(model)
+            for key in keys:
+                model.render(width=120, height=40)
+                if isinstance(key, Exception):
+                    raise key
+                if outcome := model.press(key):
+                    return outcome
+            pytest.fail(f"the screen is still open after {keys}")
+
+        monkeypatch.setattr("neatfile.review.screen.run_screen", run_screen)
+        return opened
+
+    return _press_on_screen

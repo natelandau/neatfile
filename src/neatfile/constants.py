@@ -7,12 +7,32 @@ from pathlib import Path
 PACKAGE_NAME = (
     __package__.replace("_", "-").replace(".", "-").replace(" ", "-") if __package__ else "neatfile"
 )
-CONFIG_DIR = Path(os.getenv("XDG_CONFIG_HOME", "~/.config")).expanduser().absolute() / PACKAGE_NAME
-DATA_DIR = Path(os.getenv("XDG_DATA_HOME", "~/.local/share")).expanduser().absolute() / PACKAGE_NAME
-STATE_DIR = (
-    Path(os.getenv("XDG_STATE_HOME", "~/.local/state")).expanduser().absolute() / PACKAGE_NAME
-)
-CACHE_DIR = Path(os.getenv("XDG_CACHE_HOME", "~/.cache")).expanduser().absolute() / PACKAGE_NAME
+
+
+def _find_user_dir(variable: str, *, default: str | Path) -> Path:
+    """Choose a folder for neatfile's files from an XDG variable, as the XDG specification defines.
+
+    The specification makes an empty or relative value invalid. Ignoring it keeps files from landing
+    in whatever folder a command runs in.
+
+    Args:
+        variable (str): The name of the environment variable.
+        default (str | Path): The folder to use when the variable is not set or is invalid.
+
+    Returns:
+        Path: The absolute path of neatfile's folder in the chosen folder.
+    """
+    try:
+        chosen = Path(os.getenv(variable, "")).expanduser()
+    except RuntimeError:
+        # The value starts with `~` and names a user that does not exist
+        chosen = Path()
+    base = chosen if chosen.is_absolute() else Path(default).expanduser().absolute()
+    return base / PACKAGE_NAME
+
+
+CONFIG_DIR = _find_user_dir("XDG_CONFIG_HOME", default="~/.config")
+DATA_DIR = _find_user_dir("XDG_DATA_HOME", default="~/.local/share")
 PROJECT_ROOT_PATH = Path(__file__).parents[2].absolute()
 PACKAGE_ROOT_PATH = Path(__file__).parents[0].absolute()
 
@@ -20,6 +40,10 @@ DEFAULT_CONFIG_PATH = PACKAGE_ROOT_PATH / "default_config.toml"
 USER_CONFIG_PATH = CONFIG_DIR / "config.toml"
 DEV_DIR = PROJECT_ROOT_PATH / ".development"
 DEV_CONFIG_PATH = DEV_DIR / "dev-config.toml"
+# A checkout with a sandbox keeps its journal there, so test runs never join the user's own
+STATE_DIR = _find_user_dir(
+    "XDG_STATE_HOME", default=DEV_DIR / "state" if DEV_CONFIG_PATH.is_file() else "~/.local/state"
+)
 VERSION = "6.0.0"
 ALWAYS_IGNORE_FILES_REGEXES = [r"\.DS_Store$", r"\.neatfile$", r"\.stignore$", r"__pycache__"]
 NEATFILE_NAME = ".neatfile"
@@ -202,12 +226,12 @@ class ProjectType(StrEnum):
 class Separator(Enum):
     """Define choices for separator transformation."""
 
-    DASH = "-"
-    IGNORE = "ignore"
-    NONE = ""
-    SPACE = " "
     UNDERSCORE = "_"
+    DASH = "-"
+    SPACE = " "
     PERIOD = "."
+    NONE = ""
+    IGNORE = "ignore"
 
 
 # Ordered by preference: when two separators appear equally often, the earlier one wins
@@ -222,12 +246,12 @@ SEPARATOR_CHARACTERS: tuple[str, ...] = (
 class TransformCase(StrEnum):
     """Define choices for case transformation."""
 
+    LOWER = "lower"
+    UPPER = "upper"
+    TITLE = "title"
+    SENTENCE = "sentence"
     CAMELCASE = "camelcase"
     IGNORE = "ignore"
-    LOWER = "lower"
-    SENTENCE = "sentence"
-    TITLE = "title"
-    UPPER = "upper"
 
 
 class InsertLocation(StrEnum):
@@ -250,3 +274,21 @@ class DateFirst(StrEnum):
     DAY = "day"
     MONTH = "month"
     YEAR = "year"
+
+
+class Mode(StrEnum):
+    """Select which steps a run takes on each file."""
+
+    CLEAN = "clean"
+    SORT = "sort"
+    PROCESS = "process"
+
+    @property
+    def cleans(self) -> bool:
+        """Report whether this mode cleans filenames."""
+        return self in {Mode.CLEAN, Mode.PROCESS}
+
+    @property
+    def sorts(self) -> bool:
+        """Report whether this mode sorts files into a project."""
+        return self in {Mode.SORT, Mode.PROCESS}

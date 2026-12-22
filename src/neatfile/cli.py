@@ -2,88 +2,120 @@
 
 from __future__ import annotations
 
+import io
 import shutil
-from dataclasses import dataclass, replace
+import sys
+from dataclasses import dataclass, fields, replace
 from pathlib import Path  # noqa: TC003
-from typing import Annotated
+from typing import Annotated, get_type_hints
 
 import cappa
 from cappa import Dep
 from cappa.base import command, invoke
+from cappa.parser import BadArgumentError
 from nclutils import pp
+from rich.text import Text
 from rich.traceback import install
 
 from neatfile import constants
-from neatfile.commands import Mode, execute_command, execute_undo
-from neatfile.config import Config, ConfigError, RunOptions, load_config
-from neatfile.constants import DateFallback, PrintLevel, Separator, TransformCase
-from neatfile.models import Project
-
-NO_PROJECT_MESSAGE = (
-    "No project selected. Pass `--project` with a project name from the configuration file."
+from neatfile.config import (
+    Config,
+    ConfigError,
+    RunOptions,
+    Settings,
+    choice_names,
+    describe_projects,
+    join_with_or,
+    load_settings,
+    toml_key,
 )
-PROJECT_PATH_NOT_FOLDER_MESSAGE = "Project path `{path}` is not an existing folder. Set `path` in the project's configuration to a folder."
-TREE_NO_PROJECT_MESSAGE = "You must specify a project name with the `--project` flag."
-NO_DATE_FORMAT_MESSAGE = "`--date-only` needs a date format. Set `date_format` in the configuration file or pass `--date-format`."
+from neatfile.constants import DateFallback, Mode, PrintLevel, Separator, TransformCase
+from neatfile.models import Project
+from neatfile.option_values import (
+    parse_choice,
+    parse_command_line,
+    parse_depth,
+    parse_verbosity,
+)
+from neatfile.usage_errors import UsageError, describe_parser_error
+from neatfile.utils.paths import shell_command, shorten_home
+from neatfile.utils.text import display_text
+from neatfile.views.help import CommandHelp, ExampleResult, NeatfileHelp
+from neatfile.views.messages import (
+    print_config_errors,
+    print_error,
+    print_misspelled_settings,
+)
+from neatfile.views.project_tree import print_project_tree
+from neatfile.views.settings import print_settings
+from neatfile.views.text import symbols_for
 
-_CLEAN_DESCRIPTION = """\
-Perform the following transformations on a filename:
+STOPPED_MESSAGE = "Stopped"
+NO_PROJECT_MESSAGE = "{command} needs a project to file into."
+TREE_NO_PROJECT_MESSAGE = "tree needs a project to show."
+PROJECT_FOLDER_NOT_FOUND_MESSAGE = "The folder for project {name} was not found: {path}"
+PROJECT_PATH_NOT_FOLDER_MESSAGE = "The path of project {name} is not a folder: {path}"
+SETTINGS_FILE_EXISTS_MESSAGE = "Your settings file already exists: {path}"
+WOULD_CREATE_SETTINGS_FILE_MESSAGE = "Would create a settings file: {path}"
+CREATED_SETTINGS_FILE_MESSAGE = "Created {path}"
+NO_DATE_FORMAT_MESSAGE = "{flag} needs a date format."
+DATE_EXAMPLE = "2025-03-31"
+_MAX_PATHS_IN_EXAMPLE = 3
 
--   Remove special characters
--   Trim multiple separators (`word----word` becomes `word-word`)
--   Normalize to `lowercase`, `uppercase`, `Sentence case`, or `Title Case`
--   Normalize all word separators to a common one (`_`, `-`, ` `, `.`)
--   Enforce lowercase file extensions
--   Remove filler words such as "the", "of", and "and"
--   Split `camelCase` words into separate words (`camel Case`)
--   Add a date to the filename in your preferred format (removing dates already present in the filename)
-"""
+_NAMES = cappa.Group(order=0, name="Names")
+_DATES = cappa.Group(order=1, name="Dates")
+_FILES = cappa.Group(order=2, name="Files")
+_RUNNING = cappa.Group(order=3, name="Running")
+_EVERY_COMMAND = cappa.Group(order=3, name="Options for every command")
+
+HELP_OPTION: cappa.Arg[bool] = cappa.Arg(
+    short="-h", long="--help", help="Show help, also after any command", group=_EVERY_COMMAND
+)
 
 _PRINT_LEVEL_VERBOSITY: dict[PrintLevel, int] = {PrintLevel.DEBUG: 1, PrintLevel.TRACE: 2}
 
 
 def configure_output(neatfile: NeatFile) -> None:
-    """Set the output verbosity from the `-v` flags before any command prints.
+    """Prepare standard output and set the verbosity from the `-v` flags before any command prints.
 
     Args:
         neatfile (NeatFile): The parsed CLI arguments.
     """
+    _accept_unprintable_characters()
     pp.configure(verbosity=_PRINT_LEVEL_VERBOSITY.get(neatfile.verbosity, 0))
 
 
-def build_config(neatfile: NeatFile) -> Config:
+def _accept_unprintable_characters() -> None:
+    """Escape what standard output cannot encode, so it never stops a report once files have moved."""
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(errors="backslashreplace")
+
+
+def build_settings(neatfile: NeatFile) -> Settings:
     """Load the settings for this run, with the CLI flags that map to settings applied last.
 
     Args:
         neatfile (NeatFile): The parsed CLI arguments.
 
     Returns:
-        Config: The validated settings.
+        Settings: The validated settings and where each came from.
 
     Raises:
         cappa.Exit: If any setting is invalid or the selected project is not found.
     """
     command = neatfile.command
-    flag_values: dict[str, object] = {}
-    if isinstance(command, _FileArguments):
-        flag_values["overwrite_existing"] = command.overwrite or None
-    if isinstance(command, _CleanArguments):
-        flag_values |= {
-            "date_fallback": command.date_fallback,
-            "date_format": command.date_format,
-            "separator": command.separator,
-            "transform_case": command.transform_case,
-        }
-    if isinstance(command, ProcessCommand | SortCommand):
-        flag_values["user_terms"] = command.user_terms or None
+    flag_values = command.setting_flags() if isinstance(command, _FileArguments) else {}
     cli_overrides = {key: value for key, value in flag_values.items() if value is not None}
 
     try:
-        return load_config(project_name=neatfile.project_name or None, cli_overrides=cli_overrides)
+        settings = load_settings(
+            project_name=neatfile.project_name or None, cli_overrides=cli_overrides
+        )
     except ConfigError as e:
-        for error in e.errors:
-            pp.error(error)
+        print_config_errors(e, changes_files=isinstance(command, _FileArguments))
         raise cappa.Exit(code=1) from e
+    print_misspelled_settings(settings.misspelled)
+    return settings
 
 
 def build_run_options(neatfile: NeatFile) -> RunOptions:
@@ -97,27 +129,35 @@ def build_run_options(neatfile: NeatFile) -> RunOptions:
     """
     command = neatfile.command
     options = RunOptions(dry_run=neatfile.dryrun)
-    if isinstance(command, _FileArguments):
-        options = replace(
-            options,
-            files=tuple(command.files),
-            force=command.force,
-            confirm_changes=command.confirm_changes,
-            file_search_depth=options.file_search_depth
-            if command.file_search_depth is None
-            else command.file_search_depth,
-        )
-    if isinstance(command, _CleanArguments):
-        options = replace(options, date=command.date, date_only=command.date_only)
-    return options
+    return command.run_options(options) if isinstance(command, _FileArguments) else options
 
 
-def _require_project(config: Config, message: str) -> Project:
+def _example_with_project(mode_name: str, *, project_name: str, options: RunOptions) -> str:
+    """Repeat the command a person ran, with a project added."""
+    words = [
+        "neatfile",
+        mode_name,
+        *(["-n"] if options.dry_run else []),
+        "-p",
+        project_name,
+        *options.planning_flags,
+    ]
+    if len(options.files) > _MAX_PATHS_IN_EXAMPLE:
+        return f"{shell_command(words)} FILES..."
+    return shell_command(words, paths=options.files)
+
+
+def _require_project(
+    settings: Settings, *, command_name: str, options: RunOptions, message: str | None = None
+) -> Project:
     """Build the selected project, or stop the run when no project is selected or its folder is missing.
 
     Args:
-        config (Config): The settings for this run.
-        message (str): The error to show when no project is selected.
+        settings (Settings): The settings for this run.
+        command_name (str): The command, to show how to run it with a project.
+        options (RunOptions): The CLI-only values for this run.
+        message (str | None): The error to show when no project is selected. Defaults to saying
+            that the command needs a project to file into.
 
     Returns:
         Project: The selected project. Its folders are scanned on first use.
@@ -125,71 +165,107 @@ def _require_project(config: Config, message: str) -> Project:
     Raises:
         cappa.Exit: If no project is selected, or its path is not an existing folder.
     """
+    config = settings.config
     if config.project is None:
-        pp.error(message)
+        project_names = sorted(settings.project_files, key=str.casefold)
+        example = [
+            _example_with_project(command_name, project_name=name, options=options)
+            for name in project_names[:1]
+        ]
+        print_error(
+            message or NO_PROJECT_MESSAGE.format(command=command_name),
+            *(f"Try: {line}" for line in example),
+            *describe_projects(project_names),
+        )
         raise cappa.Exit(code=1)
+
+    name = config.project.name
     project = Project.from_config(project=config.project, strip_stopwords=config.strip_stopwords)
     if not project.path.is_dir():
-        pp.error(PROJECT_PATH_NOT_FOLDER_MESSAGE.format(path=project.path))
+        path = config.project.path.expanduser().absolute()
+        problem = (
+            PROJECT_PATH_NOT_FOLDER_MESSAGE
+            if project.path.exists()
+            else PROJECT_FOLDER_NOT_FOUND_MESSAGE
+        )
+        print_error(
+            problem.format(name=name, path=path),
+            f"Fix path under [projects.{toml_key(name)}] in {settings.project_files[name]}",
+        )
         raise cappa.Exit(code=1)
     return project
 
 
-def _require_date_format(config: Config, options: RunOptions) -> None:
-    """Stop the run when `--date-only` is given but no date format is set.
+def _require_usable_date(config: Config, options: RunOptions) -> None:
+    """Stop a run that renames files when its date options cannot work.
 
     Args:
         config (Config): The settings for this run.
         options (RunOptions): The CLI-only values for this run.
 
     Raises:
-        cappa.Exit: If `--date-only` is given and `date_format` is empty.
+        UsageError: If `--date` is given and cannot be read.
+        cappa.Exit: If `--date` or `--date-only` is given and `date_format` is empty.
     """
-    if options.date_only and not config.date_format:
-        pp.error(NO_DATE_FORMAT_MESSAGE)
+    _require_readable_date(config=config, options=options)
+    _require_date_format(config=config, options=options)
+
+
+def _require_date_format(config: Config, options: RunOptions) -> None:
+    """Stop the run when `--date` or `--date-only` is given but no date format is set.
+
+    Without a format, no date goes into the name, so the option would do nothing.
+
+    Args:
+        config (Config): The settings for this run.
+        options (RunOptions): The CLI-only values for this run.
+
+    Raises:
+        cappa.Exit: If one of the options is given and `date_format` is empty.
+    """
+    if (options.date_only or options.date is not None) and not config.date_format:
+        flag = "--date-only" if options.date_only else "--date"
+        print_error(
+            NO_DATE_FORMAT_MESSAGE.format(flag=flag),
+            "Add one to the command, such as -f %Y-%m-%d",
+            f"To use it every time, set date_format in {constants.USER_CONFIG_PATH}",
+        )
         raise cappa.Exit(code=1)
 
 
-@command(
-    name="neatfile",
-    description="""
+def _require_readable_date(config: Config, options: RunOptions) -> None:
+    """Stop the run when the `--date` value holds no date.
 
-**Filename cleaning and normalization**
+    Args:
+        config (Config): The settings for this run, which decide how a numeric date is read.
+        options (RunOptions): The CLI-only values for this run.
 
--   Remove special characters
--   Trim multiple separators (`word----word` becomes `word-word`)
--   Normalize to `lowercase`, `uppercase`, `Sentence case`, or `Title Case`
--   Normalize all files to a common word separator (`_`, `-`, ` `, `.`)
--   Enforce lowercase file extensions
--   Remove filler words such as "the", "of", and "and"
--   Split `camelCase` words into separate words (`camel Case`)
+    Raises:
+        UsageError: If `--date` is given and cannot be read.
+    """
+    if options.date is None:
+        return
+    # Date parsing is slow to load, and only a run with --date needs it here
+    from neatfile.features.cleaning import parse_date_option  # noqa: PLC0415
 
-**Date parsing**
+    if parse_date_option(options.date, config=config) is None:
+        problem = f"--date cannot be {options.date}."
+        help_line = f"Write a full date, such as {DATE_EXAMPLE}, 'March 31 2025', or yesterday"
+        raise UsageError(problem, help_line)
 
--   Parse dates in filenames in many different formats
--   Fall back to file creation date if no date is found in the filename
--   Normalize dates in filenames to a preferred format
--   Add the date to the beginning or the end of the filename or remove it entirely
 
-**File organization**
-
--   Set up projects with directory trees in the config file
--   Match terms in filenames to folder names and move files into the appropriate folders
--   Use vector matching to find similar terms
--   Respect the [Johnny Decimal](https://johnnydecimal.com) system if you use it
--   Optionally, add `.neatfile` files to directories containing a list of words that will match files
--   Revert the last run of `clean`, `sort`, or `process` with `neatfile undo`
-
-**Configuration**
-
-To set your preferences and create projects, you'll need to create a configuration file. Neatfile will look for a file at `~/.config/neatfile/config.toml` or your `$XDG_CONFIG_HOME/neatfile/config.toml` if set.
-    """,
-)
+@command(name="neatfile")
 class NeatFile:
     """A CLI tool that automatically normalizes and organizes your files based on customizable rules."""
 
     command: cappa.Subcommands[
-        CleanCommand | ConfigCommand | SortCommand | ProcessCommand | TreeCommand | UndoCommand
+        CleanCommand
+        | SortCommand
+        | ProcessCommand
+        | UndoCommand
+        | HistoryCommand
+        | TreeCommand
+        | ConfigCommand
     ]
 
     project_name: Annotated[
@@ -197,97 +273,176 @@ class NeatFile:
         cappa.Arg(
             long="project",
             short="p",
-            help="Specify a project from the configuration file.",
+            value_name="NAME",
+            help="Use a project from your settings",
+            group=_EVERY_COMMAND,
             propagate=True,
         ),
     ] = ""
-    verbosity: Annotated[
-        PrintLevel,
-        cappa.Arg(
-            short=True,
-            count=True,
-            help="Verbosity level (`-v` or `-vv`)",
-            choices=[],
-            show_default=False,
-            propagate=True,
-        ),
-    ] = PrintLevel.INFO
     dryrun: Annotated[
         bool,
         cappa.Arg(
             long="dry-run",
             short="-n",
-            help="Preview changes without modifying files",
-            show_default=False,
+            help="Show what would happen and change nothing",
+            group=_EVERY_COMMAND,
             propagate=True,
         ),
     ] = False
+    verbosity: Annotated[
+        PrintLevel,
+        cappa.Arg(
+            short=True,
+            count=True,
+            help="Explain each change. -vv adds internal steps",
+            choices=[],
+            parse=parse_verbosity,
+            num_args=0,
+            group=_EVERY_COMMAND,
+            propagate=True,
+        ),
+    ] = PrintLevel.INFO
 
 
 _USER_TERMS_ARG = cappa.Arg(
     long="term",
     short="t",
-    help="Term used to match files to folders. Add multiple terms with additional `--term` flags",
-    show_default=False,
+    value_name="WORD",
+    help="Match files to folders by this word. Repeat it for more words",
+    group=_FILES,
 )
+
+
+# Flags that choose which files a run reads or whether it asks, not what it plans for each file
+_NOT_PLANNING_FIELDS = frozenset({"files", "file_search_depth", "yes"})
+
+
+def _long_flag(field_name: str, *, hint: object) -> str:
+    """Return the first long flag of an argument, as cappa reads it from its annotation."""
+    arg = next(
+        (item for item in getattr(hint, "__metadata__", ()) if isinstance(item, cappa.Arg)), None
+    )
+    long = arg.long if arg is not None else False
+    if isinstance(long, str):
+        return f"--{long.removeprefix('--')}"
+    if isinstance(long, list) and long:
+        return f"--{long[0].removeprefix('--')}"
+    # cappa names an option without a long flag after its field
+    return f"--{field_name.replace('_', '-')}"
 
 
 @dataclass
 class _FileArguments:
     """Hold the arguments shared by every command that changes files."""
 
-    files: Annotated[
-        list[Path],
-        cappa.Arg(
-            help="The files to clean. If a directory is provided, all files in the directory will be cleaned, not the directory itself.",
-            required=True,
-        ),
-    ]
+    files: Annotated[list[Path], cappa.Arg(required=True, group=_FILES)]
 
-    confirm_changes: Annotated[
-        bool,
-        cappa.Arg(
-            long="confirm",
-            short="c",
-            help="Confirm changes before applying them",
-            show_default=False,
-        ),
-    ] = False
     file_search_depth: Annotated[
         int | None,
         cappa.Arg(
             long="depth",
-            help="Depth to search for files if using a wildcard",
-            show_default=False,
+            value_name="N",
+            help=(f"How many folder levels to look in. Default {RunOptions.file_search_depth}"),
+            group=_FILES,
+            parse=parse_depth,
         ),
     ] = None
-    force: Annotated[
-        bool,
-        cappa.Arg(
-            help="Do not prompt for confirmation before making changes",
-            show_default=False,
-        ),
-    ] = False
     overwrite: Annotated[
         bool,
+        cappa.Arg(help="Replace existing files without keeping a backup", group=_FILES),
+    ] = False
+    yes: Annotated[
+        bool,
         cappa.Arg(
-            help="Overwrite existing files rather than creating a backup",
-            show_default=False,
+            long="yes",
+            short="y",
+            help="Skip the review and apply every clear change",
+            group=_RUNNING,
         ),
     ] = False
+
+    def setting_flags(self) -> dict[str, object]:
+        """Return the flags that override settings, by setting name, None for a flag not given.
+
+        Returns:
+            dict[str, object]: The raw flag values.
+        """
+        return {"overwrite_existing": self.overwrite or None}
+
+    def planning_flags(self) -> list[str]:
+        """Write the given flags that change what the run plans, to repeat them in a command.
+
+        Returns:
+            list[str]: `--flag` for a flag that is on, and `--flag=VALUE` for each value, which
+                keeps a value that starts with a dash from reading as a flag.
+        """
+        hints = get_type_hints(type(self), include_extras=True)
+        words: list[str] = []
+        for field in fields(self):
+            value = getattr(self, field.name)
+            if field.name in _NOT_PLANNING_FIELDS or value is None or value is False:
+                continue
+            flag = _long_flag(field.name, hint=hints[field.name])
+            if value is True:
+                words.append(flag)
+            elif isinstance(value, tuple | list):
+                words.extend(f"{flag}={item}" for item in value)
+            else:
+                words.append(f"{flag}={value}")
+        return words
+
+    def run_options(self, options: RunOptions) -> RunOptions:
+        """Add the values of the flags that are not settings to the options of a run.
+
+        Args:
+            options (RunOptions): The options from the arguments every command shares.
+
+        Returns:
+            RunOptions: The options with this command's flags applied.
+        """
+        return replace(
+            options,
+            files=tuple(self.files),
+            yes=self.yes,
+            planning_flags=tuple(self.planning_flags()),
+            file_search_depth=options.file_search_depth
+            if self.file_search_depth is None
+            else self.file_search_depth,
+        )
 
 
 @dataclass
 class _CleanArguments(_FileArguments):
     """Hold the arguments shared by the commands that rename files."""
 
+    transform_case: Annotated[
+        str | None,
+        cappa.Arg(
+            long="case",
+            value_name="CASE",
+            help=", ".join(choice_names(TransformCase)),
+            group=_NAMES,
+            parse=parse_choice(TransformCase, flag="--case"),
+        ),
+    ] = None
+    separator: Annotated[
+        str | None,
+        cappa.Arg(
+            long=["sep", "separator"],
+            value_name="SEP",
+            help=", ".join(choice_names(Separator)),
+            group=_NAMES,
+            parse=parse_choice(Separator, flag="--sep"),
+        ),
+    ] = None
     date: Annotated[
         str | None,
         cappa.Arg(
             long="date",
             short="d",
-            help="Specify a date to use for the filename (ignores dates found in filename)",
-            show_default=False,
+            value_name="DATE",
+            help="Use this date instead of the one in the name",
+            group=_DATES,
         ),
     ] = None
     date_format: Annotated[
@@ -295,56 +450,53 @@ class _CleanArguments(_FileArguments):
         cappa.Arg(
             long="date-format",
             short="f",
-            help="Specify a date format to use for the filename (e.g. `%Y-%m-%d`)",
-            show_default=False,
+            value_name="FORMAT",
+            help="Write dates this way, such as %Y-%m-%d",
+            group=_DATES,
         ),
     ] = None
     date_only: Annotated[
         bool,
-        cappa.Arg(
-            help="Add a date to the filename but make no other changes beyond keeping it valid on every system",
-            show_default=False,
-        ),
+        cappa.Arg(help="Add the date and leave the rest of the name alone", group=_DATES),
     ] = False
     date_fallback: Annotated[
         str | None,
         cappa.Arg(
-            choices=[c.name for c in DateFallback],
             long="date-fallback",
-            help="Date to use when the filename and the file's metadata hold none",
-            show_default=False,
-            parse=lambda x: x.upper(),
-        ),
-    ] = None
-    transform_case: Annotated[
-        str | None,
-        cappa.Arg(
-            choices=[c.name for c in TransformCase],
-            long="case",
-            help="Transform the case of the filename",
-            show_default=True,
-            parse=lambda x: x.upper(),
-        ),
-    ] = None
-    separator: Annotated[
-        str | None,
-        cappa.Arg(
-            choices=[c.name for c in Separator],
-            long=["separator", "sep"],
-            help="Separator to use for the filename.",
-            show_default=False,
-            parse=lambda x: x.upper(),
+            value_name="WHICH",
+            help=f"{join_with_or(choice_names(DateFallback))}, when no other date is found",
+            group=_DATES,
+            parse=parse_choice(DateFallback, flag="--date-fallback"),
         ),
     ] = None
 
+    def setting_flags(self) -> dict[str, object]:
+        """Return the flags that override settings, by setting name, None for a flag not given.
 
-@command(
-    name="clean",
-    description=_CLEAN_DESCRIPTION
-    + """
-Learn more [in the README](https://github.com/natelandau/neatfile).
-""",
-)
+        Returns:
+            dict[str, object]: The raw flag values.
+        """
+        return {
+            **super().setting_flags(),
+            "date_fallback": self.date_fallback,
+            "date_format": self.date_format,
+            "separator": self.separator,
+            "transform_case": self.transform_case,
+        }
+
+    def run_options(self, options: RunOptions) -> RunOptions:
+        """Add the values of the flags that are not settings to the options of a run.
+
+        Args:
+            options (RunOptions): The options from the arguments every command shares.
+
+        Returns:
+            RunOptions: The options with this command's flags applied.
+        """
+        return replace(super().run_options(options), date=self.date, date_only=self.date_only)
+
+
+@command(name="clean", help="Clean up filenames")
 # A subclass of a dataclass needs its own decorator, or cappa skips the fields it adds
 @dataclass
 class CleanCommand(_CleanArguments):
@@ -352,74 +504,68 @@ class CleanCommand(_CleanArguments):
 
     def __call__(
         self,
-        config: Annotated[Config, Dep(build_config)],
+        settings: Annotated[Settings, Dep(build_settings)],
         options: Annotated[RunOptions, Dep(build_run_options)],
     ) -> None:
         """Clean the names of the given files and apply the changes."""
-        _require_date_format(config=config, options=options)
-        execute_command(mode=Mode.CLEAN, config=config, options=options, project=None)
+        _require_usable_date(config=settings.config, options=options)
+        # Only a command that changes files pays for loading what changes them
+        from neatfile.commands import execute_command  # noqa: PLC0415
+
+        execute_command(mode=Mode.CLEAN, settings=settings, options=options, project=None)
 
 
-@command(name="config")
+@command(name="config", help="Show or create your settings")
 class ConfigCommand:
     """View and create a user configuration file."""
 
     create: Annotated[
         bool,
-        cappa.Arg(help="Create a user configuration file", show_default=False),
+        cappa.Arg(help="Make a settings file with every default", group=_FILES),
     ] = False
 
-    def __call__(self, options: Annotated[RunOptions, Dep(build_run_options)]) -> None:
-        """Show the current configuration, or create the user configuration file with `--create`."""
-        user_config = constants.USER_CONFIG_PATH
+    def __call__(
+        self,
+        neatfile: NeatFile,
+        options: Annotated[RunOptions, Dep(build_run_options)],
+    ) -> None:
+        """Show the settings in use and where each comes from, or make the settings file with `--create`."""
         if self.create:
-            if user_config.exists():
-                pp.info(f"User configuration file already exists: {user_config}")
-                raise cappa.Exit(code=1)
+            self._create_settings_file(dry_run=options.dry_run)
+            return
+        print_settings(build_settings(neatfile), console=pp.console())
 
-            if options.dry_run:
-                pp.dryrun(f"Would create configuration file: {user_config}")
-                raise cappa.Exit(code=0)
+    @staticmethod
+    def _create_settings_file(*, dry_run: bool) -> None:
+        """Copy the package defaults to the user's settings file, which is never replaced.
 
-            user_config.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(constants.DEFAULT_CONFIG_PATH, user_config)
-            pp.success(f"User config file created: {user_config}")
-            raise cappa.Exit(code=0)
+        Args:
+            dry_run (bool): Say what would be created and create nothing.
 
-        current_config = user_config if user_config.exists() else constants.DEFAULT_CONFIG_PATH
+        Raises:
+            cappa.Exit: With code 1 when the file already exists.
+        """
+        user_config = constants.USER_CONFIG_PATH
+        shown = display_text(shorten_home(str(user_config)))
+        if user_config.exists():
+            pp.info(SETTINGS_FILE_EXISTS_MESSAGE.format(path=shown))
+            raise cappa.Exit(code=1)
+        if dry_run:
+            pp.dryrun(WOULD_CREATE_SETTINGS_FILE_MESSAGE.format(path=shown))
+            return
+        user_config.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(constants.DEFAULT_CONFIG_PATH, user_config)
+        success = symbols_for(pp.console()).success
+        pp.console().print(
+            Text.assemble(
+                (success, "green"), " ", CREATED_SETTINGS_FILE_MESSAGE.format(path=shown)
+            ),
+            soft_wrap=True,
+            highlight=False,
+        )
 
-        from rich.markdown import Markdown  # noqa: PLC0415
 
-        pp.header("Current Configuration")
-        pp.console().print(Markdown("```toml\n" + current_config.read_text() + "\n```"))
-
-        if not user_config.exists():
-            pp.info(
-                "Using default configuration.",
-                details=[
-                    f"No user configuration file found: {user_config}",
-                    "To create a user configuration file, run `neatfile config --create`",
-                ],
-            )
-        else:
-            pp.info(f"User configuration file found: {user_config}")
-
-
-@command(
-    name="process",
-    description=_CLEAN_DESCRIPTION
-    + """
-Sort files into a project directory:
-
--   Specify the project with the `--project` flag
--   Match terms in filenames to directory names and move files into the appropriate directory
--   Use vector matching to find similar terms
-
-**Note:** Projects must be defined in the configuration file.
-
-Learn more [in the README](https://github.com/natelandau/neatfile).
-""",
-)
+@command(name="process", help="Clean up names, then file them")
 # A subclass of a dataclass needs its own decorator, or cappa skips the fields it adds
 @dataclass
 class ProcessCommand(_CleanArguments):
@@ -427,29 +573,29 @@ class ProcessCommand(_CleanArguments):
 
     user_terms: Annotated[tuple[str, ...], _USER_TERMS_ARG] = ()
 
+    def setting_flags(self) -> dict[str, object]:
+        """Return the flags that override settings, by setting name, None for a flag not given.
+
+        Returns:
+            dict[str, object]: The raw flag values.
+        """
+        return {**super().setting_flags(), "user_terms": self.user_terms or None}
+
     def __call__(
         self,
-        config: Annotated[Config, Dep(build_config)],
+        settings: Annotated[Settings, Dep(build_settings)],
         options: Annotated[RunOptions, Dep(build_run_options)],
     ) -> None:
         """Clean the names of the given files, sort them into the selected project, and apply the changes."""
-        _require_date_format(config=config, options=options)
-        project = _require_project(config=config, message=NO_PROJECT_MESSAGE)
-        execute_command(mode=Mode.PROCESS, config=config, options=options, project=project)
+        _require_usable_date(config=settings.config, options=options)
+        project = _require_project(settings, command_name="process", options=options)
+        # Only a command that changes files pays for loading what changes them
+        from neatfile.commands import execute_command  # noqa: PLC0415
+
+        execute_command(mode=Mode.PROCESS, settings=settings, options=options, project=project)
 
 
-@command(
-    name="sort",
-    description="""\
-Projects must be defined in the configuration file.
-
--   Specify the project with the `--project` flag
--   Match terms in filenames to directory names and move files into the appropriate directory
--   Use vector matching to find similar terms
-
-Learn more [in the README](https://github.com/natelandau/neatfile/).
-""",
-)
+@command(name="sort", help="File into a project's folders, names unchanged")
 # A subclass of a dataclass needs its own decorator, or cappa skips the fields it adds
 @dataclass
 class SortCommand(_FileArguments):
@@ -457,44 +603,231 @@ class SortCommand(_FileArguments):
 
     user_terms: Annotated[tuple[str, ...], _USER_TERMS_ARG] = ()
 
+    def setting_flags(self) -> dict[str, object]:
+        """Return the flags that override settings, by setting name, None for a flag not given.
+
+        Returns:
+            dict[str, object]: The raw flag values.
+        """
+        return {**super().setting_flags(), "user_terms": self.user_terms or None}
+
     def __call__(
         self,
-        config: Annotated[Config, Dep(build_config)],
+        settings: Annotated[Settings, Dep(build_settings)],
         options: Annotated[RunOptions, Dep(build_run_options)],
     ) -> None:
         """Sort the given files into the selected project and apply the changes."""
-        project = _require_project(config=config, message=NO_PROJECT_MESSAGE)
-        execute_command(mode=Mode.SORT, config=config, options=options, project=project)
+        project = _require_project(settings, command_name="sort", options=options)
+        # Only a command that changes files pays for loading what changes them
+        from neatfile.commands import execute_command  # noqa: PLC0415
+
+        execute_command(mode=Mode.SORT, settings=settings, options=options, project=project)
 
 
-@command(name="tree")
+@command(name="tree", help="Show a project's folders")
 class TreeCommand:
     """Print a tree representation of the project folder."""
 
-    def __call__(self, config: Annotated[Config, Dep(build_config)]) -> None:
+    def __call__(
+        self,
+        settings: Annotated[Settings, Dep(build_settings)],
+        options: Annotated[RunOptions, Dep(build_run_options)],
+    ) -> None:
         """Print the selected project's folder tree."""
-        project = _require_project(config=config, message=TREE_NO_PROJECT_MESSAGE)
-        pp.console().print(project.tree())
+        project = _require_project(
+            settings, command_name="tree", options=options, message=TREE_NO_PROJECT_MESSAGE
+        )
+        print_project_tree(project, console=pp.console())
 
 
-@command(name="undo")
+@command(name="undo", help="Put the last run back")
 class UndoCommand:
     """Revert the last run of clean, sort, or process."""
 
-    force: Annotated[
+    yes: Annotated[
         bool,
         cappa.Arg(
-            help="Do not prompt for confirmation before restoring files",
-            show_default=False,
+            long="yes",
+            short="y",
+            help="Skip the review and put back every file it can",
+            group=_RUNNING,
         ),
     ] = False
 
     def __call__(self, options: Annotated[RunOptions, Dep(build_run_options)]) -> None:
         """Move the files of the newest run in the undo journal back to their original paths."""
-        execute_undo(dry_run=options.dry_run, force=self.force)
+        from neatfile.undo_commands import execute_undo  # noqa: PLC0415
+
+        execute_undo(dry_run=options.dry_run, yes=self.yes)
 
 
-def main() -> None:  # pragma: no cover
+@command(name="history", help="List past runs")
+class HistoryCommand:
+    """List the runs that undo can still revert."""
+
+    def __call__(self, settings: Annotated[Settings, Dep(build_settings)]) -> None:
+        """Print each run in the undo journal, newest first."""
+        from neatfile.undo_commands import execute_history  # noqa: PLC0415
+
+        execute_history(keeps_journal=settings.config.undo_history_runs > 0)
+
+
+_CHANGE_FILES = "Change files"
+_LOOK_THINGS_UP = "Look things up"
+_SETTINGS_NOTE = "Options you do not pass come from {settings_path}"
+
+COMMAND_HELP: dict[str, CommandHelp] = {
+    "clean": CommandHelp(
+        group=_CHANGE_FILES,
+        arguments="FILES... [options]",
+        example="neatfile clean ~/Downloads --case lower --sep underscore -f %Y-%m-%d",
+        result=ExampleResult(
+            before="Invoice for ACME March 3 2025.PDF",
+            verb="becomes",
+            after="2025-03-03_invoice_acme.pdf",
+        ),
+        note=_SETTINGS_NOTE,
+    ),
+    "sort": CommandHelp(
+        group=_CHANGE_FILES,
+        arguments="FILES... -p NAME [options]",
+        example="neatfile sort ~/Downloads -p work",
+        result=ExampleResult(
+            before="ACME Invoices 2025.pdf",
+            verb="goes to",
+            after="work/Finance/Invoices/ACME Invoices 2025.pdf",
+        ),
+        note=_SETTINGS_NOTE,
+        option_help={
+            "project_name": "The project to file into",
+            "verbosity": "Say which files are ignored. -vv adds internal steps",
+        },
+    ),
+    "process": CommandHelp(
+        group=_CHANGE_FILES,
+        arguments="FILES... -p NAME [options]",
+        example="neatfile process ~/Downloads -p work --case lower --sep dash",
+        result=ExampleResult(
+            before="The ACME Invoices.PDF",
+            verb="becomes",
+            after="work/Finance/Invoices/acme-invoices.pdf",
+        ),
+        note=_SETTINGS_NOTE,
+        option_help={"project_name": "The project to file into"},
+    ),
+    "undo": CommandHelp(
+        group=_CHANGE_FILES,
+        example="neatfile undo",
+        result=ExampleResult(
+            before="2025-03-03_invoice_acme.pdf",
+            verb="goes back to",
+            after="Invoice for ACME March 3 2025.PDF",
+        ),
+        note="Run it again to put back the run before that. neatfile history lists them",
+        options_without_effect=frozenset({"project_name", "verbosity"}),
+    ),
+    "history": CommandHelp(
+        group=_LOOK_THINGS_UP,
+        example="neatfile history",
+        result=ExampleResult(before="2 hours ago", verb="clean  3 files", after="/home/me/inbox"),
+        note=(
+            "For scripts, output that is not a terminal has one line for each run, with tabs "
+            "between the fields: time, command, number of files, and each folder"
+        ),
+        options_without_effect=frozenset({"dryrun", "project_name", "verbosity"}),
+    ),
+    "tree": CommandHelp(
+        group=_LOOK_THINGS_UP,
+        arguments="-p NAME [options]",
+        example="neatfile tree -p work",
+        option_help={
+            "project_name": "The project to show",
+            "verbosity": "Pass it twice, as -vv, to see internal steps",
+        },
+        options_without_effect=frozenset({"dryrun"}),
+    ),
+    "config": CommandHelp(
+        group=_LOOK_THINGS_UP,
+        example="neatfile config --create",
+        option_help={"project_name": "Show the settings with a project applied"},
+        options_without_effect=frozenset({"verbosity"}),
+    ),
+}
+
+
+def command_help_formatter() -> NeatfileHelp:
+    """Build what lays out the help for neatfile and each command.
+
+    Returns:
+        NeatfileHelp: The formatter, with the path of the user's config file.
+    """
+    return NeatfileHelp(
+        summary="neatfile cleans up filenames and files them into folders",
+        guide_url="https://github.com/natelandau/neatfile",
+        settings_path=constants.USER_CONFIG_PATH,
+        commands=COMMAND_HELP,
+        option_help={
+            "project_name": "Use a project's settings",
+            "verbosity": "Explain each change",
+            "help": "Show this help",
+        },
+        group_names={_EVERY_COMMAND.name: _RUNNING.name},
+        last_options=("dryrun", "project_name", "verbosity", "help"),
+    )
+
+
+class NeatfileOutput(cappa.output.Output):
+    """Print help and errors the way the rest of neatfile prints, in place of cappa's own layout."""
+
+    def exit(
+        self,
+        e: cappa.Exit,
+        help: list[cappa.output.Displayable] | None = None,  # noqa: A002, ARG002
+        short_help: cappa.output.Displayable | None = None,  # noqa: ARG002
+    ) -> None:
+        """Print what an exit has to say: help on standard output, an error on standard error.
+
+        Args:
+            e (cappa.Exit): The exit cappa is about to print.
+            help (list[Displayable] | None): The help cappa would print under an error. Not used.
+            short_help (Displayable | None): The usage cappa would print under an error. Not used.
+        """
+        if e.message is None:
+            return
+        if e.code == 0:
+            _accept_unprintable_characters()
+            for part in e.message if isinstance(e.message, list) else [e.message]:
+                pp.console().print(part, crop=False, highlight=False)
+            return
+        # Cappa turns its parser error into an exit while handling it
+        cause = e.__context__
+        if isinstance(e, UsageError):
+            print_error(e.problem, *e.help_lines)
+        elif isinstance(cause, BadArgumentError):
+            print_error(*describe_parser_error(cause, prog=e.prog or "neatfile"))
+        else:
+            print_error(str(e.message))
+
+
+def run(argv: list[str] | None = None) -> None:
+    """Parse the command line and run the command it names, or show the help when it is empty.
+
+    Args:
+        argv (list[str] | None): The arguments after the program name. Defaults to `sys.argv`.
+    """
+    invoke(
+        obj=NeatFile,
+        argv=(sys.argv[1:] if argv is None else argv) or ["--help"],
+        backend=parse_command_line,
+        output=NeatfileOutput(),
+        help=HELP_OPTION,
+        help_formatter=command_help_formatter(),
+        deps=[configure_output],
+        completion=False,
+    )
+
+
+def main() -> None:
     """Initialize and execute the command line interface.
 
     Parse command line arguments, configure settings, and execute the appropriate command. Handle keyboard interrupts gracefully by exiting with a status code of 1.
@@ -505,9 +838,9 @@ def main() -> None:  # pragma: no cover
     install(show_locals=False)
 
     try:
-        invoke(obj=NeatFile, deps=[configure_output], completion=False)
+        run()
     except KeyboardInterrupt as e:
-        pp.info("Exiting...")
+        pp.warning(STOPPED_MESSAGE)
         raise cappa.Exit(code=1) from e
 
 

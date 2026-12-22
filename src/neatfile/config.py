@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import tomllib
@@ -9,7 +10,7 @@ from collections import ChainMap
 from dataclasses import dataclass, fields
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from tzlocal import get_localzone
@@ -23,22 +24,66 @@ from neatfile.constants import (
     Separator,
     TransformCase,
 )
+from neatfile.utils.text import display_text
+from neatfile.views.messages import (
+    DID_YOU_MEAN,
+    FIX_FILE_HELP,
+    closest_match,
+    describe_invalid_value,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
     from datetime import tzinfo
 
 
-class ConfigError(Exception):
-    """Report every invalid setting found while loading the configuration.
+_ENV_PREFIX = "NEATFILE_"
+
+
+@dataclass(frozen=True)
+class InvalidSetting:
+    """Describe one setting that cannot be used.
 
     Attributes:
-        errors: One line per invalid setting, naming the key, source, bad value, and what is allowed.
+        key: The setting's name, starting with `projects.NAME.` when it is in a project section.
+        source: The config file or environment variable that holds it.
+        value: What it is set to, or None when a required setting is absent.
+        expected: What it accepts, or the setting it resembles when `is_known` is False.
+        is_known: Whether neatfile has a setting with this name.
     """
 
-    def __init__(self, errors: Sequence[str]) -> None:
-        self.errors: tuple[str, ...] = tuple(errors)
-        super().__init__("\n".join(self.errors))
+    key: str
+    source: str
+    value: object
+    expected: str
+    is_known: bool = True
+
+    @property
+    def is_environment_variable(self) -> bool:
+        """Report whether an environment variable holds the setting, instead of a file."""
+        return self.source == f"{_ENV_PREFIX}{self.key.upper()}"
+
+    def __str__(self) -> str:
+        """Describe the setting on one line, for logs and tracebacks."""
+        problem = f"{self.value!r} is invalid" if self.is_known else "is not a setting"
+        return f"`{self.key}` from {self.source}: {problem}; expected {self.expected}"
+
+
+class ConfigError(Exception):
+    """Report every problem found while loading the configuration.
+
+    Attributes:
+        errors: Each invalid setting, and as text every other problem. The first line of a text
+            says what is wrong and the others what to do. Its values are safe to print.
+        has_unreadable_file: Whether a config file could not be read, so settings are missing.
+    """
+
+    def __init__(
+        self, errors: Sequence[InvalidSetting | str], *, has_unreadable_file: bool = False
+    ) -> None:
+        self.has_unreadable_file = has_unreadable_file
+        self.errors: tuple[InvalidSetting | str, ...] = tuple(errors)
+        super().__init__("\n".join(str(error) for error in self.errors))
 
 
 @dataclass(frozen=True)
@@ -76,30 +121,93 @@ class Config:
     project: ProjectConfig | None
 
 
+class SourceKind(Enum):
+    """Name the kinds of place a setting's value can come from."""
+
+    FILE = "file"
+    ENVIRONMENT = "environment"
+    COMMAND_LINE = "command line"
+
+
+@dataclass(frozen=True)
+class SettingSource:
+    """Say where one value of a setting came from.
+
+    Attributes:
+        kind: Whether it is a config file, an environment variable, or a command-line flag.
+        name: The path of the config file, the variable's name, or `CLI flag`.
+        project_name: The project whose section of the file holds the value, if it is in one.
+    """
+
+    kind: SourceKind
+    name: str
+    project_name: str | None = None
+
+    @property
+    def is_package_default(self) -> bool:
+        """Report whether the value is the one that ships with neatfile."""
+        return (
+            self.kind is SourceKind.FILE
+            and self.project_name is None
+            and self.name == str(constants.DEFAULT_CONFIG_PATH)
+        )
+
+
+@dataclass(frozen=True)
+class Settings:
+    """Hold the settings for one run together with where each value came from.
+
+    Attributes:
+        config: The validated settings.
+        origins: Every source of each setting that a source sets, keyed by `Config` field name.
+            A merged list has one entry for each source that contributed. A setting that no
+            source sets, such as an unset `tz`, is absent.
+        project_files: The config file that defines each project, by project name.
+        projects: The projects whose sections are valid, ordered by name.
+        project_problems: What is wrong with each other project section, by project name, in a
+            sentence that is safe to print. Only the selected project's problems stop a run.
+        misspelled: The settings that have no effect because their names are almost right.
+    """
+
+    config: Config
+    origins: Mapping[str, tuple[SettingSource, ...]]
+    project_files: Mapping[str, str]
+    projects: tuple[ProjectConfig, ...]
+    project_problems: Mapping[str, str]
+    misspelled: tuple[InvalidSetting, ...]
+
+
 @dataclass(frozen=True)
 class RunOptions:
-    """Hold the CLI-only values for one run that are not configuration settings."""
+    """Hold the CLI-only values for one run that are not configuration settings.
+
+    `planning_flags` holds the options the user typed that change what a run plans, so a command
+    that neatfile suggests plans the same names.
+    """
 
     files: tuple[Path, ...] = ()
     dry_run: bool = False
-    force: bool = False
-    confirm_changes: bool = False
+    yes: bool = False
     date: str | None = None
     date_only: bool = False
     file_search_depth: int = 1
+    planning_flags: tuple[str, ...] = ()
 
 
 _SETTING_NAMES: tuple[str, ...] = tuple(
     field.name for field in fields(Config) if field.name != "project"
 )
-_ENV_PREFIX = "NEATFILE_"
+CLI_SOURCE = "CLI flag"
 # Lists that combine the global and project values instead of replacing one with the other
 _MERGED_LIST_SETTINGS = frozenset({"ignored_files", "match_case_list", "stopwords"})
 # Settings that cannot differ per project because the undo journal is one file shared by all projects
 _GLOBAL_ONLY_SETTINGS = frozenset({"undo_history_runs"})
 _DEFAULT_PROJECT_DEPTH = 3
 _DEFAULT_PROJECT_TYPE = ProjectType.FOLDER
-PROJECT_NOT_FOUND_MESSAGE = "Project `{project_name}` not found in the configuration file."
+_PROJECT_KEYS = ("path", "depth", "type")
+# A label the sample configuration documents and nothing reads
+_PROJECT_LABEL_KEY = "name"
+PROJECT_NOT_FOUND_MESSAGE = "There is no project named {project_name}."
 
 
 @dataclass(frozen=True)
@@ -108,6 +216,13 @@ class _SourcedValue:
 
     value: object
     source: str
+    project_name: str | None = None
+    kind: SourceKind = SourceKind.FILE
+
+    @property
+    def origin(self) -> SettingSource:
+        """Describe where the value came from."""
+        return SettingSource(kind=self.kind, name=self.source, project_name=self.project_name)
 
 
 @dataclass(frozen=True)
@@ -127,13 +242,17 @@ class _InvalidValueError(Exception):
 
 
 class _SettingError(Exception):
-    """Signal that one setting has no valid value, carrying the line to report for it."""
+    """Signal that one setting has no valid value, carrying what to report for it."""
+
+    def __init__(self, invalid: InvalidSetting) -> None:
+        self.invalid = invalid
+        super().__init__(str(invalid))
 
 
 def _to_bool(sourced: _SourcedValue) -> bool:
     if isinstance(sourced.value, bool):
         return sourced.value
-    msg = "a boolean (true or false)"
+    msg = "true or false"
     raise _InvalidValueError(msg)
 
 
@@ -152,7 +271,7 @@ def _to_non_negative_int(sourced: _SourcedValue) -> int:
 def _to_str(sourced: _SourcedValue) -> str:
     if isinstance(sourced.value, str):
         return sourced.value
-    msg = "a string"
+    msg = "text in quotes"
     raise _InvalidValueError(msg)
 
 
@@ -160,17 +279,41 @@ def _to_str_tuple(sourced: _SourcedValue) -> tuple[str, ...]:
     value = sourced.value
     if isinstance(value, list | tuple) and all(isinstance(item, str) for item in value):
         return tuple(cast("list[str] | tuple[str, ...]", value))
-    msg = "a list of strings"
+    msg = 'a list of texts, such as ["one", "two"]'
     raise _InvalidValueError(msg)
+
+
+def choice_names(enum_type: type[Enum]) -> tuple[str, ...]:
+    """List the names a setting or option accepts for an enum, as a person writes them.
+
+    Args:
+        enum_type (type[Enum]): The enum that holds the choices.
+
+    Returns:
+        tuple[str, ...]: The names in lower case.
+    """
+    return tuple(name.lower() for name in enum_type.__members__)
+
+
+def join_with_or(choices: Sequence[str]) -> str:
+    """Join choices the way a sentence lists them.
+
+    Args:
+        choices (Sequence[str]): At least one choice.
+
+    Returns:
+        str: Such as `day, month, or year`.
+    """
+    if len(choices) <= 2:  # noqa: PLR2004
+        return " or ".join(choices)
+    return f"{', '.join(choices[:-1])}, or {choices[-1]}"
 
 
 def _enum_converter[EnumT: Enum](enum_type: type[EnumT]) -> Callable[[_SourcedValue], EnumT]:
     def convert(sourced: _SourcedValue) -> EnumT:
         if isinstance(sourced.value, str) and sourced.value.upper() in enum_type.__members__:
             return enum_type[sourced.value.upper()]
-        allowed = ", ".join(name.lower() for name in enum_type.__members__)
-        msg = f"one of: {allowed}"
-        raise _InvalidValueError(msg)
+        raise _InvalidValueError(join_with_or(choice_names(enum_type)))
 
     return convert
 
@@ -189,7 +332,7 @@ def _to_timezone(sourced: _SourcedValue) -> tzinfo:
     try:
         return ZoneInfo(name)
     except (ZoneInfoNotFoundError, ValueError) as e:
-        msg = "an IANA time zone name such as America/New_York"
+        msg = "an IANA time zone name, such as America/New_York"
         raise _InvalidValueError(msg) from e
 
 
@@ -245,8 +388,86 @@ def _parse_environment_value(key: str, text: str) -> object:
     return text
 
 
+def _find_misspelled_keys(
+    table: Mapping[str, object],
+    *,
+    known: Sequence[str],
+    source: str,
+    section: str = "",
+) -> list[InvalidSetting]:
+    """Find the keys that are almost a setting, which would otherwise be skipped without a word.
+
+    A key that resembles no setting is left alone, since a file may hold keys for other uses.
+    """
+    return [
+        InvalidSetting(
+            key=f"{section}{key}", source=source, value=value, expected=match, is_known=False
+        )
+        for key, value in table.items()
+        if key not in known and (match := closest_match(key, known)) is not None
+    ]
+
+
+def toml_key(name: str) -> str:
+    """Write a name the way a TOML file does, in quotes when it needs them.
+
+    Args:
+        name (str): The name, such as that of a project.
+
+    Returns:
+        str: The name as it appears in a section heading.
+    """
+    return name if re.fullmatch(r"[A-Za-z0-9_-]+", name) else json.dumps(name, ensure_ascii=False)
+
+
+def describe_projects(
+    project_names: Iterable[str], *, suggest_creating_file: bool = True
+) -> tuple[str, ...]:
+    """Say which projects a person can choose from, or how to add the first one.
+
+    Args:
+        project_names (Iterable[str]): The name of every configured project.
+        suggest_creating_file (bool): Whether to say how to make a settings file when there is none.
+
+    Returns:
+        tuple[str, ...]: The lines to print under an error. Their values are safe to print.
+    """
+    names = [display_text(name) for name in sorted(project_names, key=str.casefold)]
+    if names:
+        return (f"Your projects: {', '.join(names)}",)
+    user_config = constants.USER_CONFIG_PATH
+    create_step = (
+        ()
+        if user_config.is_file() or not suggest_creating_file
+        else ("Make a settings file: neatfile config --create",)
+    )
+    return (
+        "You have no projects yet.",
+        *create_step,
+        f"Add these lines to {display_text(str(user_config))}, with your own name and folder:",
+        "  [projects.work]",
+        '  path = "~/work"',
+    )
+
+
+def _project_not_found(name: str, project_names: Iterable[str]) -> str:
+    """Build the error for a project that no config file defines."""
+    names = tuple(project_names)
+    problem = PROJECT_NOT_FOUND_MESSAGE.format(project_name=display_text(name))
+    if match := closest_match(name, names):
+        problem += DID_YOU_MEAN.format(match=display_text(match))
+    return "\n".join((problem, *describe_projects(names)))
+
+
+def _unreadable_file(path: Path, *, problem: str, reason: object, instruction: str) -> str:
+    """Build the error for a config file that holds no usable settings."""
+    return "\n".join(
+        (f"{display_text(str(path))} {problem}", display_text(str(reason)), instruction)
+    )
+
+
 def _read_config_files(
-    paths: Sequence[Path], errors: list[str]
+    paths: Sequence[Path], *, errors: list[InvalidSetting | str], misspelled: list[InvalidSetting]
 ) -> tuple[dict[str, _SourcedValue], dict[str, _ProjectSection]]:
     settings_layer: dict[str, _SourcedValue] = {}
     projects: dict[str, _ProjectSection] = {}
@@ -257,13 +478,31 @@ def _read_config_files(
             with path.open("rb") as handle:
                 data = tomllib.load(handle)
         except tomllib.TOMLDecodeError as e:
-            errors.append(f"{path}: invalid TOML ({e})")
+            errors.append(
+                _unreadable_file(
+                    path, problem="is not valid TOML", reason=e, instruction=FIX_FILE_HELP
+                )
+            )
             continue
         except UnicodeDecodeError as e:
-            errors.append(f"{path}: cannot read file; expected UTF-8 text ({e})")
+            errors.append(
+                _unreadable_file(
+                    path,
+                    problem="is not UTF-8 text",
+                    reason=e,
+                    instruction="Save the file as UTF-8, then run the command again.",
+                )
+            )
             continue
         except OSError as e:
-            errors.append(f"{path}: cannot read file ({e})")
+            errors.append(
+                _unreadable_file(
+                    path,
+                    problem="cannot be read",
+                    reason=e.strerror or e,
+                    instruction="Check that you have permission to read the file.",
+                )
+            )
             continue
         source = str(path)
         settings_layer.update(
@@ -273,10 +512,18 @@ def _read_config_files(
                 if key in data
             }
         )
+        misspelled.extend(
+            _find_misspelled_keys(data, known=(*_SETTING_NAMES, "projects"), source=source)
+        )
         project_tables = data.get("projects", {})
         if not isinstance(project_tables, dict):
             errors.append(
-                f"`projects` from {source}: {project_tables!r} is invalid; expected a table"
+                InvalidSetting(
+                    key="projects",
+                    source=source,
+                    value=project_tables,
+                    expected="a section for each project, such as [projects.work]",
+                )
             )
             continue
         for name, table in project_tables.items():
@@ -284,7 +531,12 @@ def _read_config_files(
                 projects[name] = _ProjectSection(table=table, source=source)
             else:
                 errors.append(
-                    f"`projects.{name}` from {source}: {table!r} is invalid; expected a table"
+                    InvalidSetting(
+                        key=f"projects.{toml_key(name)}",
+                        source=source,
+                        value=table,
+                        expected=f"a section named [projects.{toml_key(name)}]",
+                    )
                 )
     return settings_layer, projects
 
@@ -296,22 +548,42 @@ def _read_environment(environ: Mapping[str, str]) -> dict[str, _SourcedValue]:
         if variable in environ:
             layer[key] = _SourcedValue(
                 value=_parse_environment_value(key=key, text=environ[variable]),
-                source=f"environment variable {variable}",
+                source=variable,
+                kind=SourceKind.ENVIRONMENT,
             )
     return layer
 
 
 def _build_project(
-    name: str, section: _ProjectSection, errors: list[str]
+    name: str,
+    section: _ProjectSection,
+    *,
+    errors: list[InvalidSetting | str],
+    misspelled: list[InvalidSetting],
 ) -> tuple[ProjectConfig | None, dict[str, _SourcedValue]]:
     table = section.table
-    prefix = f"Project `{name}` in {section.source}"
-    project_errors: list[str] = []
+    prefix = f"projects.{toml_key(name)}."
+    project_errors: list[InvalidSetting] = []
+    misspelled.extend(
+        _find_misspelled_keys(
+            table,
+            known=(*_PROJECT_KEYS, _PROJECT_LABEL_KEY, *_SETTING_NAMES),
+            source=section.source,
+            section=prefix,
+        )
+    )
+
+    def reject(key: str, *, value: object, expected: str) -> None:
+        project_errors.append(
+            InvalidSetting(
+                key=f"{prefix}{key}", source=section.source, value=value, expected=expected
+            )
+        )
 
     raw_path = table.get("path")
     path = Path(raw_path) if isinstance(raw_path, str) and raw_path else None
     if path is None:
-        project_errors.append(f"{prefix}: `path` is {raw_path!r}; expected a non-empty string")
+        reject("path", value=raw_path, expected="the path of the project's folder")
 
     raw_depth = table.get("depth", _DEFAULT_PROJECT_DEPTH)
     depth = (
@@ -320,32 +592,27 @@ def _build_project(
         else None
     )
     if depth is None:
-        project_errors.append(
-            f"{prefix}: `depth` is {raw_depth!r}; expected an integer of 1 or more"
-        )
+        reject("depth", value=raw_depth, expected="a whole number of 1 or more")
 
     project_type: ProjectType | None = _DEFAULT_PROJECT_TYPE
     if "type" in table:
         try:
             project_type = _enum_converter(ProjectType)(
-                _SourcedValue(value=table["type"], source=prefix)
+                _SourcedValue(value=table["type"], source=section.source)
             )
         except _InvalidValueError as e:
             project_type = None
-            project_errors.append(f"{prefix}: `type` is {table['type']!r}; expected {e.expected}")
+            reject("type", value=table["type"], expected=e.expected)
 
-    project_errors.extend(
-        f"{prefix}: `{key}` can only be set at the top level of the config file"
-        for key in sorted(_GLOBAL_ONLY_SETTINGS & table.keys())
-    )
+    for key in sorted(_GLOBAL_ONLY_SETTINGS & table.keys()):
+        reject(key, value=table[key], expected="it above the project sections instead")
 
     if path is None or depth is None or project_type is None or project_errors:
         errors.extend(project_errors)
         return None, {}
 
-    source = f"project {name} in {section.source}"
     overrides = {
-        key: _SourcedValue(value=table[key], source=source)
+        key: _SourcedValue(value=table[key], source=section.source, project_name=name)
         for key in _SETTING_NAMES
         if key in table and key not in _GLOBAL_ONLY_SETTINGS
     }
@@ -377,16 +644,28 @@ class _SettingResolver:
         try:
             return converter(sourced)
         except _InvalidValueError as e:
-            msg = (
-                f"`{key}` from {sourced.source}: {sourced.value!r} is invalid; "
-                f"expected {e.expected}"
+            section = (
+                ""
+                if sourced.project_name is None
+                else f"projects.{toml_key(sourced.project_name)}."
             )
-            raise _SettingError(msg) from e
+            invalid = InvalidSetting(
+                key=f"{section}{key}",
+                source=sourced.source,
+                value=sourced.value,
+                expected=e.expected,
+            )
+            raise _SettingError(invalid) from e
 
     @staticmethod
     def _missing(key: str) -> _SettingError:
         return _SettingError(
-            f"`{key}` has no value; expected it in {constants.DEFAULT_CONFIG_PATH}"
+            InvalidSetting(
+                key=key,
+                source=str(constants.DEFAULT_CONFIG_PATH),
+                value=None,
+                expected="the value from a fresh install of neatfile",
+            )
         )
 
     def setting[T](self, key: str, converter: Callable[[_SourcedValue], T]) -> T:
@@ -403,6 +682,32 @@ class _SettingResolver:
             raise self._missing(key)
         return self._convert(key=key, sourced=sourced, converter=converter)
 
+    def _lists_to_merge(self, key: str) -> list[_SourcedValue]:
+        return [
+            sourced
+            for sourced in (self.global_lists.get(key), self.project_lists.get(key))
+            if sourced is not None
+        ]
+
+    def origins(self) -> dict[str, tuple[SettingSource, ...]]:
+        """List where each setting's value comes from, for messages that explain a setting.
+
+        Returns:
+            dict[str, tuple[SettingSource, ...]]: The sources of each setting that a layer sets.
+        """
+        origins: dict[str, tuple[SettingSource, ...]] = {}
+        for key in _SETTING_NAMES:
+            used = (
+                self._lists_to_merge(key)
+                if key in _MERGED_LIST_SETTINGS
+                else [self.values[key]]
+                if key in self.values
+                else []
+            )
+            if used:
+                origins[key] = tuple(sourced.origin for sourced in used)
+        return origins
+
     def merged_list(self, key: str) -> tuple[str, ...]:
         """Combine the global and project lists for `key`, deduplicated and sorted.
 
@@ -412,11 +717,7 @@ class _SettingResolver:
         Raises:
             _SettingError: If no layer sets `key` or a list cannot convert.
         """
-        sourced_lists = [
-            sourced
-            for sourced in (self.global_lists.get(key), self.project_lists.get(key))
-            if sourced is not None
-        ]
+        sourced_lists = self._lists_to_merge(key)
         if not sourced_lists:
             raise self._missing(key)
         items = {
@@ -436,62 +737,85 @@ class _SettingResolver:
             return get_localzone()
         return self.setting(key="tz", converter=_to_timezone)
 
-    def errors(self) -> list[str]:
-        """Convert every setting once and list one error for each setting that fails.
+    def _convert_setting(self, key: str) -> object:
+        """Convert one setting with the rule its kind needs.
+
+        Raises:
+            _SettingError: If no layer sets `key` or its value cannot convert.
+        """
+        if key == "tz":
+            return self.timezone()
+        if key in _MERGED_LIST_SETTINGS:
+            return self.merged_list(key)
+        return self.setting(key=key, converter=_SCALAR_CONVERTERS[key])
+
+    def build(self, project: ProjectConfig | None) -> tuple[Config | None, list[InvalidSetting]]:
+        """Convert every setting once, and build the settings when every one converts.
 
         Returns:
-            list[str]: The error for each invalid or missing setting, in field order.
+            tuple[Config | None, list[InvalidSetting]]: The settings, or None when a setting
+                fails, and one error for each setting that fails, in field order.
         """
-        errors: list[str] = []
+        # Each converter returns the type of its own field, which no single type names
+        values: dict[str, Any] = {}
+        errors: list[InvalidSetting] = []
         for key in _SETTING_NAMES:
             try:
-                if key == "tz":
-                    self.timezone()
-                elif key in _MERGED_LIST_SETTINGS:
-                    self.merged_list(key)
-                else:
-                    self.setting(key=key, converter=_SCALAR_CONVERTERS[key])
+                values[key] = self._convert_setting(key)
             except _SettingError as e:
-                errors.append(str(e))
-        return errors
+                errors.append(e.invalid)
+        if errors:
+            return None, errors
+        return Config(**values, project=project), errors
 
-    def build(self, project: ProjectConfig | None) -> Config:
-        """Build the settings, once `errors` has reported no problems.
 
-        Returns:
-            Config: The converted settings.
-        """
-        return Config(
-            date_fallback=self.setting(key="date_fallback", converter=_to_date_fallback),
-            date_first=self.setting(key="date_first", converter=_to_date_first),
-            date_format=self.setting(key="date_format", converter=_to_str),
-            ignore_dotfiles=self.setting(key="ignore_dotfiles", converter=_to_bool),
-            ignore_file_regex=self.setting(key="ignore_file_regex", converter=_to_regex),
-            ignored_files=self.merged_list("ignored_files"),
-            insert_location=self.setting(key="insert_location", converter=_to_insert_location),
-            match_case_list=self.merged_list("match_case_list"),
-            overwrite_existing=self.setting(key="overwrite_existing", converter=_to_bool),
-            separator=self.setting(key="separator", converter=_to_separator),
-            short_digit_dates=self.setting(key="short_digit_dates", converter=_to_bool),
-            split_words=self.setting(key="split_words", converter=_to_bool),
-            stopwords=self.merged_list("stopwords"),
-            strip_stopwords=self.setting(key="strip_stopwords", converter=_to_bool),
-            transform_case=self.setting(key="transform_case", converter=_to_transform_case),
-            tz=self.timezone(),
-            undo_history_runs=self.setting(key="undo_history_runs", converter=_to_non_negative_int),
-            user_terms=self.setting(key="user_terms", converter=_to_str_tuple),
-            project=project,
+def _list_projects(
+    sections: Mapping[str, _ProjectSection], *, selected: ProjectConfig | None
+) -> tuple[tuple[ProjectConfig, ...], dict[str, str]]:
+    """Build the project of every section, and say what is wrong with each one that cannot be built.
+
+    Returns:
+        tuple[tuple[ProjectConfig, ...], dict[str, str]]: The projects ordered by name, and the
+            problem of each section left out, by project name.
+    """
+    projects: dict[str, ProjectConfig] = {}
+    problems: dict[str, str] = {}
+    for name, section in sections.items():
+        if selected is not None and name == selected.name:
+            projects[name] = selected
+            continue
+        errors: list[InvalidSetting | str] = []
+        built, _ = _build_project(name, section, errors=errors, misspelled=[])
+        if built is not None:
+            projects[name] = built
+            continue
+        prefix = f"projects.{toml_key(name)}."
+        problems[name] = "; ".join(
+            f"{error.key.removeprefix(prefix)} {describe_invalid_value(error)}, "
+            f"expected {display_text(error.expected)}"
+            for error in errors
+            if isinstance(error, InvalidSetting)
         )
+    return tuple(projects[name] for name in sorted(projects, key=str.casefold)), problems
 
 
-def load_config(
+def load_package_defaults() -> Config:
+    """Build the settings that ship with neatfile, to tell which settings a person has changed.
+
+    Returns:
+        Config: The settings from the package default file alone.
+    """
+    return load_settings(config_paths=(constants.DEFAULT_CONFIG_PATH,), environ={}).config
+
+
+def load_settings(
     *,
     config_paths: Sequence[Path] | None = None,
     environ: Mapping[str, str] | None = None,
     project_name: str | None = None,
     cli_overrides: Mapping[str, object] | None = None,
-) -> Config:
-    """Build the validated settings for a run from config files, environment, and CLI flags.
+) -> Settings:
+    """Build the validated settings for a run, and note where each came from.
 
     Layers apply in order, each overriding the ones before: config files, the selected
     `[projects.NAME]` section, `NEATFILE_*` environment variables, then CLI flags. The lists
@@ -505,7 +829,7 @@ def load_config(
         cli_overrides: Raw values from CLI flags, keyed by `Config` field name. Defaults to None.
 
     Returns:
-        Config: The resolved settings.
+        Settings: The resolved settings and the source of each.
 
     Raises:
         ConfigError: If any value is invalid or the project is not found, listing every problem.
@@ -526,21 +850,31 @@ def load_config(
         )
     environ = os.environ if environ is None else environ
 
-    errors: list[str] = []
-    file_layer, project_sections = _read_config_files(paths=config_paths, errors=errors)
+    errors: list[InvalidSetting | str] = []
+    misspelled: list[InvalidSetting] = []
+    file_layer, project_sections = _read_config_files(
+        config_paths, errors=errors, misspelled=misspelled
+    )
+
+    # The project may be defined in the file that could not be read
+    has_unreadable_file = any(isinstance(error, str) for error in errors)
 
     project: ProjectConfig | None = None
     project_layer: dict[str, _SourcedValue] = {}
     if project_name is not None:
         if project_name in project_sections:
             project, project_layer = _build_project(
-                name=project_name, section=project_sections[project_name], errors=errors
+                name=project_name,
+                section=project_sections[project_name],
+                errors=errors,
+                misspelled=misspelled,
             )
-        else:
-            errors.append(PROJECT_NOT_FOUND_MESSAGE.format(project_name=project_name))
+        elif not has_unreadable_file:
+            errors.append(_project_not_found(project_name, project_sections))
 
     cli_layer = {
-        key: _SourcedValue(value=value, source="CLI flag") for key, value in cli_overrides.items()
+        key: _SourcedValue(value=value, source=CLI_SOURCE, kind=SourceKind.COMMAND_LINE)
+        for key, value in cli_overrides.items()
     }
     resolver = _SettingResolver(
         cli_layer=cli_layer,
@@ -548,7 +882,16 @@ def load_config(
         project_layer=project_layer,
         file_layer=file_layer,
     )
-    errors.extend(resolver.errors())
-    if errors:
-        raise ConfigError(errors)
-    return resolver.build(project)
+    config, setting_errors = resolver.build(project)
+    errors.extend(setting_errors)
+    if errors or config is None:
+        raise ConfigError([*errors, *misspelled], has_unreadable_file=has_unreadable_file)
+    projects, project_problems = _list_projects(project_sections, selected=project)
+    return Settings(
+        config=config,
+        origins=resolver.origins(),
+        projects=projects,
+        project_problems=project_problems,
+        project_files={name: section.source for name, section in project_sections.items()},
+        misspelled=tuple(misspelled),
+    )
