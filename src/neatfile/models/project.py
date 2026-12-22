@@ -4,15 +4,12 @@ from __future__ import annotations
 
 import functools
 import re
-from collections import defaultdict
 from typing import TYPE_CHECKING
 
 from nclutils import pp
-from rich.style import Style
-from rich.text import Text
-from rich.tree import Tree
 
 from neatfile.constants import FolderType, ProjectType
+from neatfile.utils.text import display_text
 
 from .folder import Folder
 
@@ -21,9 +18,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from neatfile.config import ProjectConfig
-
-IGNORED_FOLDER_LABEL = "(ignored)"
-OPEN_FOLDER_ICON = "\N{OPEN FILE FOLDER}"
 
 # Johnny Decimal folder type expected at each nesting level below the project root
 JD_LEVELS = (FolderType.AREA, FolderType.CATEGORY, FolderType.SUBCATEGORY)
@@ -58,7 +52,7 @@ def _list_children(directory: Path) -> list[Path] | None:
     try:
         return list(directory.iterdir())
     except OSError as error:
-        pp.warning(f"Skipping {directory}: expected a readable folder ({error})")
+        pp.warning(display_text(f"Skipping {directory}: expected a readable folder ({error})"))
         return None
 
 
@@ -174,34 +168,7 @@ class Project:
             # The name test comes first so files and rejected names skip the stat in is_dir
             if _is_usable_name(name=item.name, folder_type=folder_type) and item.is_dir():
                 yield item, folder_type
-                if level < max_level:
+                # A folder link is a place to file into, but entering one to a folder above would
+                # list that folder's subfolders again at every level
+                if level < max_level and not item.is_symlink():
                     yield from self._scan_folders(directory=item, level=level + 1)
-
-    def tree(self) -> Tree:
-        """Draw the folders that files can be sorted into, so users can preview where `sort` may file things.
-
-        Folders marked with `.neatfileignore` are shown and labeled, because their subfolders can still match.
-
-        Returns:
-            Tree: The usable folders nested under the project root, sorted by name.
-        """
-        children_by_parent: defaultdict[Path, list[Folder]] = defaultdict(list)
-        for folder in self.usable_folders:
-            children_by_parent[folder.path.parent].append(folder)
-
-        # Text instead of markup strings, so brackets in folder names print literally
-        root = Tree(
-            Text.assemble(f"{OPEN_FOLDER_ICON} ", (str(self.path), Style(link=self.path.as_uri()))),
-            guide_style="dim",
-        )
-        pending: list[tuple[Path, Tree]] = [(self.path, root)]
-        while pending:
-            directory, branch = pending.pop()
-            for folder in sorted(
-                children_by_parent[directory], key=lambda child: child.path.name.lower()
-            ):
-                label = Text(folder.path.name)
-                if folder.is_ignored:
-                    label.append(f" {IGNORED_FOLDER_LABEL}", style="dim")
-                pending.append((folder.path, branch.add(label)))
-        return root

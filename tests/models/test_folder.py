@@ -20,6 +20,27 @@ def test_read_neatfile(tmp_path) -> None:
     assert folder.number is None
 
 
+def test_extra_words_come_from_neatfile_file(tmp_path) -> None:
+    """Verify the words of a `.neatfile` file keep their order, once each, without blanks or comments."""
+    directory = tmp_path / "legal"
+    directory.mkdir()
+    (directory / NEATFILE_NAME).write_text(
+        "contract\n\n  \n# not a word\nagreement\n  Contract \nnda\n"
+    )
+
+    folder = Folder(directory, FolderType.OTHER, strip_stopwords=True)
+
+    assert folder.extra_words == ("contract", "agreement", "nda")
+
+
+def test_extra_words_are_empty_without_neatfile_file(tmp_path) -> None:
+    """Verify a folder without a `.neatfile` file has no extra words."""
+    directory = tmp_path / "legal"
+    directory.mkdir()
+
+    assert Folder(directory, FolderType.OTHER, strip_stopwords=True).extra_words == ()
+
+
 def test_keep_stopwords_if_empty_terms(tmp_path) -> None:
     """Test that the read_neatfile method returns the correct folder."""
     # Given: A folder with a .neatfile file

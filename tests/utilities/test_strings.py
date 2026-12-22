@@ -14,6 +14,7 @@ from neatfile.utils.strings import (
     match_case,
     remove_inner_apostrophes,
     split_camel_case,
+    split_stopwords,
     strip_special_chars,
     strip_stopwords,
     tokenize_string,
@@ -112,26 +113,18 @@ def test_strip_special_chars(input_tokens: list[str], expected: list[str]) -> No
 
 
 @pytest.mark.parametrize(
-    ("input_tokens", "stopwords", "protected_words", "expected"),
+    ("input_tokens", "stopwords", "expected"),
     [
-        (["the", "Quick", "fox"], frozenset({"the"}), frozenset(), ["Quick", "fox"]),
-        (["The", "THE", "fox"], frozenset({"the"}), frozenset(), ["fox"]),
-        (["IT", "budget"], frozenset({"it"}), frozenset({"IT"}), ["IT", "budget"]),
-        (["it", "It", "budget"], frozenset({"it"}), frozenset({"IT"}), ["budget"]),
-        (["the", "of"], frozenset({"the", "of"}), frozenset(), []),
+        (["the", "Quick", "fox"], frozenset({"the"}), ["Quick", "fox"]),
+        (["The", "THE", "fox"], frozenset({"the"}), ["fox"]),
+        (["the", "of"], frozenset({"the", "of"}), []),
     ],
 )
 def test_strip_stopwords(
-    input_tokens: list[str],
-    stopwords: frozenset[str],
-    protected_words: frozenset[str],
-    expected: list[str],
+    input_tokens: list[str], stopwords: frozenset[str], expected: list[str]
 ) -> None:
-    """Verify stopwords are removed ignoring case unless the exact token is protected."""
-    assert (
-        strip_stopwords(input_tokens, stopwords=stopwords, protected_words=protected_words)
-        == expected
-    )
+    """Verify stopwords are removed ignoring case."""
+    assert strip_stopwords(input_tokens, stopwords=stopwords) == expected
 
 
 @pytest.mark.parametrize(
@@ -188,3 +181,25 @@ def test_strings_module_does_not_load_nlp() -> None:
 
     # Then: The nlp module was not imported
     assert result.returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("input_tokens", "protected_words", "expected_kept", "expected_removed"),
+    [
+        (["The", "Quick", "THE", "fox"], frozenset(), ["Quick", "fox"], ["The", "THE"]),
+        (["IT", "it", "budget"], frozenset({"IT"}), ["IT", "budget"], ["it"]),
+        (["IT", "budget"], frozenset({"IT"}), ["IT", "budget"], []),
+        (["it", "It", "budget"], frozenset({"IT"}), ["budget"], ["it", "It"]),
+        (["the", "the"], frozenset(), [], ["the", "the"]),
+    ],
+)
+def test_split_stopwords(
+    input_tokens: list[str],
+    protected_words: frozenset[str],
+    expected_kept: list[str],
+    expected_removed: list[str],
+) -> None:
+    """Verify tokens split into those kept and those dropped, each in original order."""
+    assert split_stopwords(
+        input_tokens, stopwords=frozenset({"the", "it"}), protected_words=protected_words
+    ) == (expected_kept, expected_removed)

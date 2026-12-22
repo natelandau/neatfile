@@ -10,17 +10,17 @@ from nclutils import pp
 
 from neatfile.constants import MATCHING_STOPWORDS
 from neatfile.models import File, Folder, MatchResult, Project
+from neatfile.models.plan import FolderChoice
 from neatfile.utils.strings import (
     remove_inner_apostrophes,
     strip_special_chars,
     strip_stopwords,
     tokenize_string,
 )
-from neatfile.views import select_folder
+from neatfile.utils.text import display_text
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from pathlib import Path
 
     import numpy as np
 
@@ -201,6 +201,9 @@ def _find_matching_folders(
 
     token_match_threshold = threshold * TOKEN_THRESHOLD_FACTOR
 
+    if not any(folder.terms for folder in folders):
+        return []
+
     index = _folder_index(tuple(folders))
     filename_terms = _process_tokens_with_digits(tuple(filename_tokens))
     pp.trace(f"SORT: filename_lemmas={[term.lemma for term in filename_terms]}")
@@ -226,70 +229,109 @@ def _find_matching_folders(
             index.terms[term_pos].original for term_pos in best_terms[matched[:, folder_pos]]
         }
         folder_score = float(folder_scores[folder_pos])
-        pp.trace(f"SORT: {folder.path} matched with score {folder_score} and terms {matched_terms}")
+        pp.trace(
+            display_text(
+                f"SORT: {folder.path} matched with score {folder_score} and terms {matched_terms}"
+            )
+        )
         matches.append(MatchResult(folder, folder_score, matched_terms))
 
     matches.sort(key=lambda x: x.score, reverse=True)
     return matches
 
 
-def _match_by_jd_number(terms: tuple[str, ...], project: Project) -> Path | None:
+def _match_by_jd_number(terms: tuple[str, ...], project: Project) -> Folder | None:
     """Find a matching folder by looking for Johnny Decimal numbers in the provided terms.
 
-    Search through the terms for strings matching JD number patterns (e.g. '12-34', '12.34', or '12'). If a match is found, return the path of the first folder with a matching JD number.
+    Search through the terms for strings matching JD number patterns (e.g. '12-34', '12.34', or '12'). If a match is found, return the first folder with a matching JD number.
 
     Args:
         terms (tuple[str, ...]): Terms to search for JD numbers
         project (Project): The project whose folders are searched
 
     Returns:
-        Path | None: Path of the matching folder if found, None otherwise
+        Folder | None: The matching folder if found, None otherwise
     """
     # Only Johnny Decimal folders have a number, so other projects never match
     for term in terms:
         for folder in project.matchable_folders:
             if folder.number == term:
-                return folder.path
+                return folder
 
     return None
 
 
-def sort_file(file: File, *, project: Project, user_terms: tuple[str, ...]) -> Path | None:
-    """Find the best matching folder for a file based on name similarity.
+def _rank_folders(
+    file: File, *, project: Project, user_terms: tuple[str, ...]
+) -> list[MatchResult]:
+    """Rank the project folders that match a file, best first.
 
-    Process the file name into searchable tokens and match against project folders. First attempt to match by Johnny Decimal number if using a JD project. Then find matching folders based on semantic similarity between tokens.
+    Process the file name into searchable tokens and match against project folders. First attempt to match by Johnny Decimal number if using a JD project, which gives one match with a perfect score. Then find matching folders based on semantic similarity between tokens.
 
     Args:
-        file (File): The file object to find a matching folder for.
+        file (File): The file object to find matching folders for.
         project (Project): The project whose folders are candidates.
         user_terms (tuple[str, ...]): Extra terms to match alongside the filename.
 
     Returns:
-        Path | None: The path of the best matching folder, or None when no folder matches.
+        list[MatchResult]: Matching folders, best score first. Empty when no folder matches.
     """
     if jd_match := _match_by_jd_number(terms=user_terms, project=project):
-        pp.trace(f"SORT: '{file.stem}' matched by jd number: {jd_match}")
-        return jd_match
+        pp.trace(display_text(f"SORT: '{file.stem}' matched by jd number: {jd_match.path}"))
+        return [MatchResult(jd_match, 1.0, {jd_match.number or ""})]
 
     tokens_to_match = [*tokenize_string(remove_inner_apostrophes(file.new_stem)), *user_terms]
     tokens_to_match = strip_special_chars(tokens_to_match)
     tokens_to_match = strip_stopwords(tokens_to_match, stopwords=MATCHING_STOPWORDS)
 
-    pp.trace(f"SORT: '{file.new_name}' tokens to match: {tokens_to_match}")
+    pp.trace(display_text(f"SORT: '{file.new_name}' tokens to match: {tokens_to_match}"))
 
-    matching_dirs = _find_matching_folders(
+    return _find_matching_folders(
         filename_tokens=tokens_to_match, folders=project.matchable_folders
     )
 
-    if not matching_dirs:
-        pp.warning(f"No matching directories found for `{file.name}`")
-        return None
 
-    if len(matching_dirs) > 1:
-        return select_folder(
-            matching_dirs=matching_dirs,
-            file=file,
-            project_path=project.path,
+def prepare_model(*, project: Project, user_terms: tuple[str, ...]) -> None:
+    """Download the similarity model if matching needs it and it is missing.
+
+    Call this before matching the first file, so a download that fails or takes long comes before
+    any other work.
+
+    Args:
+        project (Project): The project whose folders are candidates.
+        user_terms (tuple[str, ...]): Extra terms to match alongside the filename.
+
+    Raises:
+        cappa.Exit: If the model cannot be downloaded.
+    """
+    if _match_by_jd_number(terms=user_terms, project=project) or not any(
+        folder.terms for folder in project.matchable_folders
+    ):
+        return
+
+    from neatfile.utils.model_download import ensure_model  # noqa: PLC0415
+
+    ensure_model()
+
+
+def match_folders(
+    file: File, *, project: Project, user_terms: tuple[str, ...]
+) -> tuple[FolderChoice, ...]:
+    """List every project folder that matches a file, so a caller can plan or review the choice without prompting.
+
+    Args:
+        file (File): The file object to find matching folders for.
+        project (Project): The project whose folders are candidates.
+        user_terms (tuple[str, ...]): Extra terms to match alongside the filename.
+
+    Returns:
+        tuple[FolderChoice, ...]: Matching folders with resolved paths, best score first. Empty when no folder matches.
+    """
+    return tuple(
+        FolderChoice(
+            path=match.folder.resolved_path,
+            score=match.score,
+            matched_terms=tuple(sorted(match.matched_terms)),
         )
-
-    return matching_dirs[0].folder.path
+        for match in _rank_folders(file=file, project=project, user_terms=user_terms)
+    )

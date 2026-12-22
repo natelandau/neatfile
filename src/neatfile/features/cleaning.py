@@ -2,8 +2,8 @@
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import date, datetime
 from typing import assert_never
 
 from datefind import FoundDate, find_date
@@ -14,25 +14,26 @@ from neatfile.constants import (
     FILENAME_STOPWORDS,
     PROTECTED_CAPITALIZED_WORDS,
     SEPARATOR_CHARACTERS,
+    DateFirst,
     InsertLocation,
     Separator,
 )
+from neatfile.models.file import split_extension
+from neatfile.models.plan import DateSource, FileDate, PlannedDate
 from neatfile.utils.strings import (
+    byte_length,
     guess_separator,
     join_tokens,
     match_case,
     remove_inner_apostrophes,
     split_camel_case,
+    split_stopwords,
     strip_special_chars,
-    strip_stopwords,
     tokenize_string,
     transform_case,
+    truncate_to_bytes,
 )
-
-DATE_NOT_FOUND_MESSAGE = (
-    "No date found in `--date` value `{value}`. Using the date in the filename, or the file's "
-    "creation date when the filename has none."
-)
+from neatfile.utils.text import display_text
 
 _SEPARATOR_RUN = f"[{re.escape(''.join(SEPARATOR_CHARACTERS))}]*"
 _SHORT_DIGIT_RUN = re.compile(r"\d{4,7}")
@@ -91,23 +92,32 @@ def _first_date(text: str, *, config: Config) -> FoundDate | None:
     )
 
 
+def find_date_text(stem: str, *, config: Config) -> str:
+    """Return the first date in `stem` as written, so a caller can keep it in place.
+
+    Args:
+        stem (str): The filename without its extension.
+        config (Config): The settings that decide how numeric dates are read and the time zone.
+
+    Returns:
+        str: The date text, or an empty string when the stem holds no date.
+    """
+    found = _first_date(text=stem, config=config)
+    return found.match if found else ""
+
+
 def parse_date_option(text: str | None, *, config: Config) -> FoundDate | None:
-    """Read the date from the `--date` option once per run, warning when it holds none.
+    """Read the date from the `--date` option once per run.
 
     Args:
         text (str | None): The `--date` value, or None when the option was not given.
         config (Config): The settings that decide how numeric dates are read and the time zone.
 
     Returns:
-        FoundDate | None: The date to use for every file, or None to use each file's own date.
+        FoundDate | None: The date to use for every file, or None when the text is absent or holds
+            no date.
     """
-    if text is None:
-        return None
-
-    found_date: FoundDate | None = _first_date(text=text, config=config)
-    if found_date is None:
-        pp.warning(DATE_NOT_FOUND_MESSAGE.format(value=text))
-    return found_date
+    return None if text is None else _first_date(text=text, config=config)
 
 
 def _remove_date_text(stem: str, date_text: str) -> str:
@@ -133,13 +143,52 @@ def _remove_date_text(stem: str, date_text: str) -> str:
     return re.sub(pattern=pattern, repl=_replacement, string=stem)
 
 
-def _format_date(
+def _other_date_reading(*, name_body: str, found: FoundDate, config: Config) -> date | None:
+    """Return the day an ambiguous numeric date means under the other day/month order.
+
+    Args:
+        name_body (str): The name the date was found in.
+        found (FoundDate): The date read with the configured order.
+        config (Config): The settings that hold the configured day/month order.
+
+    Returns:
+        date | None: The other reading, or None when the date reads one way only: the order is
+            neither day nor month first, the name gives the year first, or both orders agree.
+    """
+    swapped_order: DateFirst
+    match config.date_first:
+        case DateFirst.MONTH:
+            swapped_order = DateFirst.DAY
+        case DateFirst.DAY:
+            swapped_order = DateFirst.MONTH
+        case _:
+            return None
+
+    if found.precision != "day":
+        return None
+
+    other: FoundDate | None = _first_date(
+        text=name_body, config=replace(config, date_first=swapped_order)
+    )
+    if (
+        other is None
+        or other.match != found.match
+        or other.precision != "day"
+        or other.date == found.date
+        or found.match.startswith(str(found.date.year))
+    ):
+        return None
+    return other.date
+
+
+def _plan_date(
     *,
     config: Config,
+    name_body: str,
     filename_date: FoundDate | None,
     override_date: FoundDate | None,
-    fallback_date: Callable[[], datetime] | None,
-) -> str:
+    fallback_date: Callable[[], FileDate] | None,
+) -> PlannedDate | None:
     """Return the date to add to the name, in the configured format.
 
     Prefer `override_date`, then the date in the filename, then `fallback_date`. A found date
@@ -148,27 +197,47 @@ def _format_date(
 
     Args:
         config (Config): The settings that hold the date format.
+        name_body (str): The name the filename date was found in.
         filename_date (FoundDate | None): The first date in the filename, or None.
         override_date (FoundDate | None): The date from `--date`, or None.
-        fallback_date (Callable[[], datetime] | None): Returns the date to use when no other date
+        fallback_date (Callable[[], FileDate] | None): Returns the date to use when no other date
             is known, called only then. None adds no date in that case.
 
     Returns:
-        str: The formatted date, or an empty string when `date_format` is empty or no date is known.
+        PlannedDate | None: The date to add, or None when `date_format` is empty or no date is known.
     """
     if not config.date_format:
-        return ""
+        return None
 
     chosen_date: FoundDate | None = override_date or filename_date
     if chosen_date is not None:
-        if chosen_date.precision == "day":
-            return chosen_date.datetime.strftime(config.date_format)
-        return chosen_date.value
+        from_name: bool = override_date is None
+        text: str = (
+            chosen_date.datetime.strftime(config.date_format)
+            if chosen_date.precision == "day"
+            else chosen_date.value
+        )
+        return PlannedDate(
+            text=text,
+            value=chosen_date.date,
+            source=DateSource.NAME if from_name else DateSource.OPTION,
+            matched_text=chosen_date.match if from_name else None,
+            other_reading=(
+                _other_date_reading(name_body=name_body, found=chosen_date, config=config)
+                if from_name
+                else None
+            ),
+        )
 
     if fallback_date is None:
-        return ""
+        return None
 
-    return fallback_date().strftime(config.date_format)
+    file_date: FileDate = fallback_date()
+    return PlannedDate(
+        text=file_date.value.strftime(config.date_format),
+        value=file_date.value.date(),
+        source=file_date.source,
+    )
 
 
 def _filename_stopwords(config: Config) -> frozenset[str]:
@@ -189,7 +258,7 @@ def _filename_stopwords(config: Config) -> frozenset[str]:
     return frozenset((FILENAME_STOPWORDS | added) - protected)
 
 
-def _clean_tokens(stem: str, *, config: Config) -> list[str]:
+def _clean_tokens(stem: str, *, config: Config) -> tuple[list[str], tuple[str, ...]]:
     """Split a stem into words and normalize them according to the settings.
 
     Args:
@@ -197,41 +266,44 @@ def _clean_tokens(stem: str, *, config: Config) -> list[str]:
         config (Config): The settings that control each transformation.
 
     Returns:
-        list[str]: The cleaned words, ready to join. Empty when nothing survives cleaning.
+        tuple[list[str], tuple[str, ...]]: The cleaned words, ready to join, and empty when nothing
+            survives cleaning; and the lowercase filler words that stopword removal dropped, in
+            name order.
     """
     # Tokens never keep an inner apostrophe, so entries such as "McDonald's" must drop theirs to match
     match_case_list: tuple[str, ...] = tuple(
         remove_inner_apostrophes(word) for word in config.match_case_list
     )
     tokens: list[str] = tokenize_string(remove_inner_apostrophes(stem))
-    pp.debug(f"CLEAN (tokenize): {tokens}")
+    pp.trace(f"CLEAN (tokenize): {tokens}")
 
     tokens = strip_special_chars(tokens)
-    pp.debug(f"CLEAN (strip special chars): {tokens}")
+    pp.trace(f"CLEAN (strip special chars): {tokens}")
 
     if config.split_words:
         tokens = split_camel_case(string_list=tokens, match_case_list=match_case_list)
-        pp.debug(f"CLEAN (split words): {tokens}")
+        pp.trace(f"CLEAN (split words): {tokens}")
 
+    removed_words: tuple[str, ...] = ()
     if config.strip_stopwords:
-        # Keep original tokens if stripping stopwords would remove everything
-        tokens = (
-            strip_stopwords(
-                tokens=tokens,
-                stopwords=_filename_stopwords(config),
-                protected_words=PROTECTED_CAPITALIZED_WORDS,
-            )
-            or tokens
+        kept, removed = split_stopwords(
+            tokens=tokens,
+            stopwords=_filename_stopwords(config),
+            protected_words=PROTECTED_CAPITALIZED_WORDS,
         )
-        pp.debug(f"CLEAN (strip stopwords): {tokens}")
+        # Keep original tokens if stripping stopwords would remove everything
+        if kept:
+            removed_words = tuple(word.lower() for word in removed)
+            tokens = kept
+        pp.trace(f"CLEAN (strip stopwords): {tokens}")
 
     tokens = transform_case(tokens=tokens, case_style=config.transform_case)
-    pp.debug(f"CLEAN (transform case): {tokens}")
+    pp.trace(f"CLEAN (transform case): {tokens}")
 
     tokens = match_case(tokens=tokens, match_case_list=match_case_list)
-    pp.debug(f"CLEAN (match case): {tokens}")
+    pp.trace(f"CLEAN (match case): {tokens}")
 
-    return tokens
+    return tokens, removed_words
 
 
 def _add_date(stem: str, *, new_date: str, separator: str, insert_location: InsertLocation) -> str:
@@ -256,49 +328,6 @@ def _add_date(stem: str, *, new_date: str, separator: str, insert_location: Inse
             return f"{stem}{separator}{new_date}"
         case _:  # pragma: no cover
             assert_never(insert_location)
-
-
-def _starts_word(text: str, index: int) -> bool:
-    """Report whether a word ends right before `index`, so a cut there keeps whole words.
-
-    Args:
-        text (str): The text to inspect.
-        index (int): A position in `text`, greater than 0 and less than its length.
-
-    Returns:
-        bool: True when `text[index]` is a separator or the capital that starts a camelCase word.
-    """
-    character: str = text[index]
-    return character in SEPARATOR_CHARACTERS or (character.isupper() and text[index - 1].islower())
-
-
-def _truncate_to_bytes(text: str, *, max_bytes: int) -> str:
-    """Shorten `text` to at most `max_bytes` of UTF-8, ending on a whole word when possible.
-
-    Words end at any separator character or at a camelCase capital, so names joined without a
-    separator, and `--date-only` names that mix separators, also keep whole words.
-
-    Args:
-        text (str): The text to shorten.
-        max_bytes (int): The largest allowed UTF-8 length.
-
-    Returns:
-        str: `text` unchanged when it fits, else its longest prefix that fits, cut back to the last
-            whole word and stripped of trailing separators.
-    """
-    encoded: bytes = text.encode("utf-8")
-    if len(encoded) <= max_bytes:
-        return text
-
-    # Dropping a partial trailing byte sequence keeps the cut on a character boundary
-    truncated: str = encoded[: max(max_bytes, 0)].decode(encoding="utf-8", errors="ignore")
-    word_end: int | None = next(
-        (index for index in range(len(truncated), 0, -1) if _starts_word(text=text, index=index)),
-        None,
-    )
-    if word_end is not None:
-        truncated = text[:word_end]
-    return truncated.rstrip("".join(SEPARATOR_CHARACTERS))
 
 
 def _make_portable(stem: str, suffix: str) -> str:
@@ -327,12 +356,40 @@ def _make_portable(stem: str, suffix: str) -> str:
     return stem
 
 
+def portable_name(name: str) -> str | None:
+    """Make a typed filename valid on every system, so a name the user enters is safe to use.
+
+    Args:
+        name (str): The full filename, with its extension.
+
+    Returns:
+        str | None: The name without characters Windows refuses, shortened to fit
+            `MAX_FILENAME_BYTES` with its extension kept. None when nothing usable is left: the
+            name is empty, only dots and spaces, or only characters that are removed.
+    """
+    # Windows drops trailing dots and spaces from any name, so the suffix must be found without them
+    cleaned: str = _WINDOWS_INVALID_CHARACTERS.sub("", name).rstrip(". ")
+
+    stem, suffix = split_extension(cleaned)
+    if not stem.strip():
+        return None
+    # The extra byte leaves room for the underscore that `_make_portable` adds after a device name
+    stem = truncate_to_bytes(text=stem, max_bytes=MAX_FILENAME_BYTES - byte_length(suffix) - 1)
+    if not stem.strip():
+        return None
+
+    return f"{_make_portable(stem=stem, suffix=suffix)}{suffix}"
+
+
 @dataclass(frozen=True)
 class CleanedName:
-    """Hold the stem and suffix that cleaning planned for a filename."""
+    """Hold what cleaning planned for a filename and how it got there."""
 
     stem: str
     suffix: str
+    separator: str
+    date: PlannedDate | None
+    removed_words: tuple[str, ...]
 
 
 def clean_name(
@@ -342,7 +399,7 @@ def clean_name(
     config: Config,
     override_date: FoundDate | None,
     date_only: bool,
-    fallback_date: Callable[[], datetime] | None = None,
+    fallback_date: Callable[[], FileDate] | None = None,
 ) -> CleanedName:
     """Plan a cleaned filename without touching the disk, so callers can preview or apply it.
 
@@ -360,10 +417,11 @@ def clean_name(
         config (Config): The settings that control each transformation.
         override_date (FoundDate | None): The date from `--date`, parsed with `parse_date_option`, or None to use the name's own date.
         date_only (bool): Add the date and make no other changes to the name beyond keeping it valid on every system.
-        fallback_date (Callable[[], datetime] | None, optional): Returns the date to use when neither `override_date` nor the name holds one, such as the file's metadata date or a file timestamp. Defaults to None, which adds no date in that case.
+        fallback_date (Callable[[], FileDate] | None, optional): Returns the date to use when neither `override_date` nor the name holds one, such as the file's metadata date or a file timestamp. Defaults to None, which adds no date in that case.
 
     Returns:
-        CleanedName: The planned stem and suffix.
+        CleanedName: The planned stem and suffix, the separator used, the date added, and the filler
+            words removed.
     """
     is_dotfile: bool = stem.startswith(".")
     # A dotfile's leading dot is neither a word separator nor part of the words, so set it aside
@@ -372,12 +430,14 @@ def clean_name(
 
     filename_date: FoundDate | None = _first_date(text=name_body, config=config)
     date_text: str = filename_date.match if filename_date else ""
-    new_date: str = _format_date(
+    planned_date: PlannedDate | None = _plan_date(
         config=config,
+        name_body=name_body,
         filename_date=filename_date,
         override_date=override_date,
         fallback_date=fallback_date,
     )
+    new_date: str = planned_date.text if planned_date else ""
 
     # Guess before trimming the separators around the date, which are part of the name's style
     separator: str = (
@@ -389,8 +449,9 @@ def clean_name(
         _remove_date_text(stem=name_body, date_text=date_text) if date_text else name_body
     )
 
+    removed_words: tuple[str, ...] = ()
     if not date_only:
-        tokens: list[str] = _clean_tokens(stem=new_stem, config=config)
+        tokens, removed_words = _clean_tokens(stem=new_stem, config=config)
         new_stem = join_tokens(tokens=tokens, case_style=config.transform_case, separator=separator)
 
     lowered_suffix: str = suffix.lower()
@@ -398,8 +459,8 @@ def clean_name(
 
     # Shorten only the words, so the date and the extension always survive. The extra byte leaves
     # room for the underscore that `_make_portable` adds after a device name.
-    reserved_bytes: int = len(f"{new_suffix}{new_date}{separator if new_date else ''}".encode())
-    new_stem = _truncate_to_bytes(
+    reserved_bytes: int = byte_length(f"{new_suffix}{new_date}{separator if new_date else ''}")
+    new_stem = truncate_to_bytes(
         text=new_stem, max_bytes=MAX_FILENAME_BYTES - reserved_bytes - int(is_dotfile) - 1
     )
 
@@ -410,26 +471,36 @@ def clean_name(
             separator=separator,
             insert_location=config.insert_location,
         )
-        pp.debug(f"CLEAN (add date): {new_stem}")
+        pp.trace(display_text(f"CLEAN (add date): {new_stem}"))
 
     if not new_stem:
         new_stem = stem
-        pp.debug(f"CLEAN (empty name): keeping {stem}")
+        pp.trace(display_text(f"CLEAN (empty name): keeping {stem}"))
     elif is_dotfile:
         new_stem = f".{new_stem}"
-        pp.debug(f"CLEAN (add dotfile): {new_stem}")
+        pp.trace(display_text(f"CLEAN (add dotfile): {new_stem}"))
 
     new_stem = _make_portable(stem=new_stem, suffix=new_suffix)
 
     name: str = f"{stem}{suffix}"
     new_name: str = f"{new_stem}{new_suffix}"
-    if len(new_name.encode()) > MAX_FILENAME_BYTES:
-        pp.warning(NAME_TOO_LONG_MESSAGE.format(name=name, max_bytes=MAX_FILENAME_BYTES))
-        return CleanedName(stem=stem, suffix=suffix)
+    if byte_length(new_name) > MAX_FILENAME_BYTES:
+        pp.warning(
+            NAME_TOO_LONG_MESSAGE.format(name=display_text(name), max_bytes=MAX_FILENAME_BYTES)
+        )
+        return CleanedName(
+            stem=stem, suffix=suffix, separator=separator, date=None, removed_words=()
+        )
 
     if name != new_name:
-        pp.debug(f"CLEAN (final): {name} -> {new_name}")
+        pp.trace(display_text(f"CLEAN (final): {name} -> {new_name}"))
     else:
-        pp.debug(f"CLEAN (final): No changes to {name}")
+        pp.trace(display_text(f"CLEAN (final): No changes to {name}"))
 
-    return CleanedName(stem=new_stem, suffix=new_suffix)
+    return CleanedName(
+        stem=new_stem,
+        suffix=new_suffix,
+        separator=separator,
+        date=planned_date,
+        removed_words=removed_words,
+    )

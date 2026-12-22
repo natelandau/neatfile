@@ -13,7 +13,9 @@ from xml.etree import ElementTree as ET
 from nclutils import pp
 
 from neatfile.constants import DateFallback
+from neatfile.models.plan import DateSource, FileDate
 from neatfile.utils.paths import display_path
+from neatfile.utils.text import display_text
 
 if TYPE_CHECKING:
     from pypdf import DocumentInformation
@@ -78,12 +80,8 @@ class _UnreadableMetadataError(Exception):
         super().__init__(f"{type(cause).__name__}: {cause}")
 
 
-def filesystem_date(path: Path, *, fallback: DateFallback, tz: tzinfo) -> datetime:
-    """Return the file timestamp the user chose to date files that hold no other date.
-
-    `CREATED` uses the birth time, which only some platforms report, and falls back to the
-    modification time. ctime is never used because on Unix it is the inode change time and moves
-    on every chmod or rename.
+def _filesystem_file_date(path: Path, *, fallback: DateFallback, tz: tzinfo) -> FileDate:
+    """Return the chosen file timestamp with the timestamp that supplied it.
 
     Args:
         path (Path): The file to inspect.
@@ -91,17 +89,21 @@ def filesystem_date(path: Path, *, fallback: DateFallback, tz: tzinfo) -> dateti
         tz (tzinfo): The time zone to express the date in.
 
     Returns:
-        datetime: The chosen timestamp in `tz`.
+        FileDate: The timestamp in `tz`. Its source is MODIFIED when `CREATED` was chosen but the
+            system reports no birth time.
     """
     stat = path.stat()
     match fallback:
         case DateFallback.CREATED:
-            timestamp: float = getattr(stat, "st_birthtime", stat.st_mtime)
+            birth_time: float | None = getattr(stat, "st_birthtime", None)
+            timestamp: float = stat.st_mtime if birth_time is None else birth_time
+            source = DateSource.MODIFIED if birth_time is None else DateSource.CREATED
         case DateFallback.MODIFIED:
             timestamp = stat.st_mtime
+            source = DateSource.MODIFIED
         case _:
             assert_never(fallback)
-    return datetime.fromtimestamp(timestamp, tz=tz)
+    return FileDate(value=datetime.fromtimestamp(timestamp, tz=tz), source=source)
 
 
 def _parse_exif_date(tags: dict[str, object], date_tag: str, offset_tag: str) -> datetime | None:
@@ -175,7 +177,9 @@ def _read_pdf_info_date(info: "DocumentInformation | None", *, path: Path) -> da
     try:
         return info.creation_date
     except ValueError as e:
-        pp.debug(f"Malformed document info creation date in `{display_path(path)}`: {e}")
+        pp.debug(
+            display_text(f"Malformed document info creation date in `{display_path(path)}`: {e}")
+        )
         return None
 
 
@@ -275,49 +279,49 @@ _PHOTO_SUFFIXES = [
     ".webp",
 ]
 _OFFICE_SUFFIXES = (".docx", ".pptx", ".xlsx")
-_METADATA_READERS: dict[str, Callable[[Path], datetime | None]] = {
-    **dict.fromkeys(_PHOTO_SUFFIXES, _read_photo_date),
-    **dict.fromkeys(_OFFICE_SUFFIXES, _read_office_date),
-    ".pdf": _read_pdf_date,
+_METADATA_READERS: dict[str, tuple[Callable[[Path], datetime | None], DateSource]] = {
+    **dict.fromkeys(_PHOTO_SUFFIXES, (_read_photo_date, DateSource.PHOTO)),
+    **dict.fromkeys(_OFFICE_SUFFIXES, (_read_office_date, DateSource.DOCUMENT)),
+    ".pdf": (_read_pdf_date, DateSource.PDF),
 }
 
 
-def read_metadata_date(path: Path, *, tz: tzinfo) -> datetime | None:
-    """Return the creation date stored inside a photo, PDF, or Office file.
-
-    Call this to date a file whose name holds no date. A date stored in the file is usually closer
-    to the truth than the filesystem dates, which change when a file is downloaded or copied.
+def _read_metadata_file_date(path: Path, *, tz: tzinfo) -> FileDate | None:
+    """Return the date stored inside a photo, PDF, or Office file with the reader that found it.
 
     Args:
         path (Path): The file to read.
         tz (tzinfo): The time zone to express the date in, and to read a date without an offset in.
 
     Returns:
-        datetime | None: The stored date in `tz`, or None when the file type holds no date or the
+        FileDate | None: The stored date in `tz`, or None when the file type holds no date or the
             date cannot be read.
     """
-    reader = _METADATA_READERS.get(path.suffix.lower())
-    if reader is None:
+    entry = _METADATA_READERS.get(path.suffix.lower())
+    if entry is None:
         return None
+    reader, source = entry
 
     try:
         found = reader(path)
     except _UnreadableMetadataError as e:
-        pp.debug(f"No metadata date in `{display_path(path)}`: {e}")
+        pp.debug(display_text(f"No metadata date in `{display_path(path)}`: {e}"))
         return None
 
     if found is None:
         return None
     if found.tzinfo is None:
-        return found.replace(tzinfo=tz)
+        return FileDate(value=found.replace(tzinfo=tz), source=source)
     try:
-        return found.astimezone(tz)
+        return FileDate(value=found.astimezone(tz), source=source)
     except OverflowError as e:
-        pp.debug(f"Metadata date in `{display_path(path)}` is out of range: {found!r}: {e}")
+        pp.debug(
+            display_text(f"Metadata date in `{display_path(path)}` is out of range: {found!r}: {e}")
+        )
         return None
 
 
-def fallback_file_date(path: Path, *, fallback: DateFallback, tz: tzinfo) -> datetime:
+def fallback_file_date(path: Path, *, fallback: DateFallback, tz: tzinfo) -> FileDate:
     """Return the date for a file whose name holds none: its metadata date, else a file timestamp.
 
     Args:
@@ -326,6 +330,9 @@ def fallback_file_date(path: Path, *, fallback: DateFallback, tz: tzinfo) -> dat
         tz (tzinfo): The time zone to express the date in.
 
     Returns:
-        datetime: The metadata date, else the chosen file timestamp, in `tz`.
+        FileDate: The metadata date with the reader that found it, else the chosen file timestamp,
+            in `tz`.
     """
-    return read_metadata_date(path, tz=tz) or filesystem_date(path, fallback=fallback, tz=tz)
+    return _read_metadata_file_date(path, tz=tz) or _filesystem_file_date(
+        path, fallback=fallback, tz=tz
+    )

@@ -1,5 +1,6 @@
 """File model."""
 
+import functools
 import re
 from pathlib import Path
 
@@ -10,7 +11,8 @@ from neatfile.constants import COMPOUND_EXTENSIONS
 _EXTENSION_PATTERN = re.compile(r"\.[A-Za-z0-9]+")
 
 
-def _split_extension(name: str) -> tuple[str, str]:
+@functools.lru_cache(maxsize=4096)
+def split_extension(name: str) -> tuple[str, str]:
     """Split a filename into stem and extension, keeping compound extensions whole.
 
     Args:
@@ -32,37 +34,17 @@ def _split_extension(name: str) -> tuple[str, str]:
 
 
 class File:
-    """Track a file's current location and its planned name and parent, so callers can preview a change before applying it."""
+    """Track a file's current location and its planned name, so callers can preview a rename before applying it."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
         self.name = path.name
-        self.stem, self.suffix = _split_extension(self.name)
-        self.parent = self.path.parent
+        self.stem, self.suffix = split_extension(self.name)
 
         self.new_stem = self.stem
         self.new_suffix = self.suffix
-        self.new_parent = self.parent
 
     @property
     def new_name(self) -> str:
         """Return the filename, stem plus suffix, the file will have after the change is applied."""
         return f"{self.new_stem}{self.new_suffix}"
-
-    @property
-    def has_new_name(self) -> bool:
-        """Report whether the planned name differs from the current name."""
-        return self.name != self.new_name
-
-    @property
-    def has_new_parent(self) -> bool:
-        """Report whether the file is planned to move to a different folder.
-
-        Compare resolved folders so the same folder reached through a symbolic link is not a move.
-        """
-        return self.parent.resolve() != self.new_parent.resolve()
-
-    @property
-    def has_changes(self) -> bool:
-        """Report whether the planned name or parent differs from the current one."""
-        return self.has_new_name or self.has_new_parent
