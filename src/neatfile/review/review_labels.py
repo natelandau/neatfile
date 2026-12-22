@@ -1,0 +1,236 @@
+"""Word the list rows, the title, and the key hints of the review screen."""
+
+from pathlib import Path
+
+from neatfile.models import LeftReason, ResolvedFile, RunPlan
+from neatfile.utils.paths import display_path
+from neatfile.views.result_trees import count_files, folder_label
+
+from .file_list import ListRow
+
+WORTH_A_LOOK_GROUP = "Worth a look"
+READY_GROUP = "Ready"
+NO_FOLDER_GROUP = "No folder found, will stay put"
+NOT_FOUND_GROUP = "Not found"
+# The groups in the order the list shows them
+GROUPS = (WORTH_A_LOOK_GROUP, READY_GROUP, NO_FOLDER_GROUP, NOT_FOUND_GROUP)
+
+SKIPPED_LABEL = "skipped"
+NO_CHANGE_LABEL = "no change"
+UNCHANGED_COUNT_LABEL = "{count} unchanged"
+FILTER_LABEL = "filter hides {count}: {text}"
+
+RENAME_KEYS = "⏎ accept  esc cancel"
+FIND_FOLDER_KEYS = "⏎ choose  ↑↓ select  pgup pgdn page  esc cancel"
+FILTER_KEYS = "⏎ keep filter  ↑↓ select  esc clear"
+FILE_HINT = "⏎ File {count}"
+RENAME_FILES_HINT = "⏎ Rename {count}"
+NOTHING_INCLUDED_HINT = "⏎ Nothing included"
+CHOOSE_FOLDER_HINT = "←→ folder"
+FIND_FOLDER_HINT = "f find folder"
+
+
+def has_name_clash(file: ResolvedFile) -> bool:
+    """Report whether another file already has the name this one wants.
+
+    Args:
+        file (ResolvedFile): The file as it is resolved now.
+
+    Returns:
+        bool: True when the file got a number or replaces an existing file.
+    """
+    return file.numbered_from is not None or file.replaces_existing
+
+
+def opening_group(file: ResolvedFile) -> str:
+    """Choose the group a file belongs to before anyone changes it.
+
+    Args:
+        file (ResolvedFile): The file as it is resolved when the screen opens.
+
+    Returns:
+        str: The group's heading.
+    """
+    plan = file.plan
+    if plan.needs_folder:
+        return NO_FOLDER_GROUP
+    has_two_dates = plan.date is not None and plan.date.other_reading is not None
+    is_uncertain = plan.tied_count > 0 or has_two_dates or has_name_clash(file)
+    return WORTH_A_LOOK_GROUP if is_uncertain else READY_GROUP
+
+
+def name_when_included(file: ResolvedFile) -> str:
+    """Return the name a file has, or would get if it were included.
+
+    Args:
+        file (ResolvedFile): The file as it is resolved now.
+
+    Returns:
+        str: The filename, before any number.
+    """
+    # A file without a folder starts with its current name, so its new name is only in the plan
+    is_unmatched = file.decision.left is LeftReason.NO_FOLDER
+    return file.plan.name if is_unmatched else file.decision.name
+
+
+def list_keys(
+    *,
+    change_count: int,
+    sorts: bool,
+    is_filtered: bool,
+    selected: ResolvedFile | None,
+    has_folder_choices: bool,
+) -> str:
+    """Name the keys that do something in the list.
+
+    Args:
+        change_count (int): How many files Enter changes.
+        sorts (bool): Whether the run files into folders.
+        is_filtered (bool): Whether a filter hides files.
+        selected (ResolvedFile | None): The selected file, or None when no file can be changed.
+        has_folder_choices (bool): Whether the selected file can go to more than one folder.
+
+    Returns:
+        str: The hints, with two spaces between them.
+    """
+    apply_hint = FILE_HINT if sorts else RENAME_FILES_HINT
+    hints = [apply_hint.format(count=change_count) if change_count else NOTHING_INCLUDED_HINT]
+    if is_filtered:
+        hints.append("esc clear filter")
+    if selected is not None:
+        if has_folder_choices:
+            hints.append(CHOOSE_FOLDER_HINT)
+        hints.append("space skip" if selected.included else "space include")
+        hints.append("e rename")
+        if sorts:
+            hints.append(FIND_FOLDER_HINT)
+    hints.extend(["/ filter", "q quit"])
+    return "  ".join(hints)
+
+
+def title_with_filter(title: str, *, filter_text: str, hidden_count: int) -> str:
+    """Add the filter to a screen's title, so a person sees that files are hidden.
+
+    Args:
+        title (str): What the screen is about.
+        filter_text (str): The filter, or an empty string for none.
+        hidden_count (int): How many files the filter hides.
+
+    Returns:
+        str: The title, not yet safe to print.
+    """
+    if not filter_text:
+        return title
+    return f"{title} · {FILTER_LABEL.format(count=hidden_count, text=filter_text)}"
+
+
+class ReviewLabels:
+    """Word everything the review screen says about the files of one run."""
+
+    def __init__(self, plan: RunPlan) -> None:
+        """Name the project, or the folder that all files are in.
+
+        Args:
+            plan (RunPlan): What was planned for every file.
+        """
+        self._plan = plan
+        self._folder_names: dict[Path, str] = {}
+        folders = {file.source.parent for file in plan.files}
+        self._subject = ""
+        if plan.project is not None:
+            self._subject = plan.project.name
+        elif len(folders) == 1:
+            self._subject = folder_label(folders.pop(), None)
+
+    def folder(self, folder: Path) -> str:
+        """Name a folder, working it out once because a large run shows few folders on many rows.
+
+        Args:
+            folder (Path): The folder's absolute path.
+
+        Returns:
+            str: The name, not yet safe to print.
+        """
+        if folder not in self._folder_names:
+            self._folder_names[folder] = folder_label(folder, self._plan.project)
+        return self._folder_names[folder]
+
+    def file_row(self, file: ResolvedFile, *, index: int, group: str) -> ListRow:
+        """Build the list row for one file.
+
+        Args:
+            file (ResolvedFile): The file as it is resolved now.
+            index (int): The file's place in the plan.
+            group (str): The heading the row belongs under.
+
+        Returns:
+            ListRow: The row.
+        """
+        date = file.plan.date
+        changes = file.changes
+        current_name = file.plan.source.name
+        new_name = file.destination.name if file.included else name_when_included(file)
+        return ListRow(
+            index=index,
+            group=group,
+            included=changes,
+            name=new_name if file.included else current_name,
+            note=self._destination(file) if changes else "",
+            status=self._status(file, changes=changes),
+            needs_attention=has_name_clash(file),
+            date_text=file.plan.date_text if file.included else "",
+            is_date_uncertain=date is not None and date.source.is_timestamp,
+            filter_names=(current_name, new_name),
+        )
+
+    def not_found_rows(self) -> list[ListRow]:
+        """Build the rows for the paths that do not exist, numbered after the files.
+
+        Returns:
+            list[ListRow]: One row per path.
+        """
+        return [
+            ListRow(
+                index=index,
+                group=NOT_FOUND_GROUP,
+                included=False,
+                name=str(display_path(path)),
+                note="",
+            )
+            for index, path in enumerate(self._plan.not_found, start=len(self._plan.files))
+        ]
+
+    def title(self, *, unchanged_count: int, filter_text: str, hidden_count: int) -> str:
+        """Say what is reviewed, and how many files the list leaves out.
+
+        Args:
+            unchanged_count (int): How many files are not listed because they do not change.
+            filter_text (str): The filter, or an empty string for none.
+            hidden_count (int): How many files the filter hides.
+
+        Returns:
+            str: The title, not yet safe to print.
+        """
+        parts = [count_files(len(self._plan.files))]
+        if self._subject:
+            parts.insert(0, self._subject)
+        if unchanged_count:
+            parts.append(UNCHANGED_COUNT_LABEL.format(count=unchanged_count))
+        return title_with_filter(
+            " · ".join(parts), filter_text=filter_text, hidden_count=hidden_count
+        )
+
+    @staticmethod
+    def _status(file: ResolvedFile, *, changes: bool) -> str:
+        """Say why a file does not change, unless its group already does."""
+        if changes or file.decision.left is LeftReason.NO_FOLDER:
+            return ""
+        return NO_CHANGE_LABEL if file.included else SKIPPED_LABEL
+
+    def _destination(self, file: ResolvedFile) -> str:
+        """Say which folder a file goes to, in a run that sorts."""
+        if self._plan.project is None:
+            return ""
+        if file.decision.folder == file.plan.source.parent:
+            return "stays here"
+        return self.folder(file.decision.folder)
