@@ -26,7 +26,6 @@ from neatfile.review import (
     ScreenOutcome,
 )
 from neatfile.review.file_details import PATH_NOT_FOUND_MESSAGE, UNUSABLE_NAME_MESSAGE
-from neatfile.review.folder_search import MAX_SHOWN_FOLDERS
 from neatfile.review.layout import DETAILS_TITLE, SIDE_BY_SIDE_COLUMNS
 from neatfile.review.review_labels import (
     CHOOSE_FOLDER_HINT,
@@ -41,6 +40,7 @@ from neatfile.review.review_labels import (
     SKIPPED_LABEL,
     UNCHANGED_COUNT_LABEL,
 )
+from neatfile.review.search_list import MAX_SHOWN_ENTRIES
 from neatfile.views.results import LEFT_REASON_MESSAGES, NUMBERED_MESSAGE
 from neatfile.views.text import UNICODE_SYMBOLS
 from tests.review.conftest import draw, group_of, key_line, list_pane, press_all, selected_line
@@ -439,7 +439,7 @@ def test_selected_found_folder_is_always_visible(review, plan_file, project, wid
 
     folder = state.decisions[0].folder.name
     assert any(UNICODE_SYMBOLS.selected in line and folder in line for line in lines)
-    assert sum("Extra" in line for line in lines) <= MAX_SHOWN_FOLDERS
+    assert sum("Extra" in line for line in lines) <= MAX_SHOWN_ENTRIES
 
 
 @pytest.mark.parametrize(
@@ -479,7 +479,7 @@ def test_found_folders_fill_a_screen_that_grows(review, plan_file, project):
 
     lines = draw(state, width=120, height=40)
 
-    assert sum("Extra" in line for line in lines) == MAX_SHOWN_FOLDERS
+    assert sum("Extra" in line for line in lines) == MAX_SHOWN_ENTRIES
     assert any(UNICODE_SYMBOLS.selected in line and "Extra 19" in line for line in lines)
 
 
