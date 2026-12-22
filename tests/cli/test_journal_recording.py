@@ -4,37 +4,16 @@ import errno
 from collections.abc import Callable
 from pathlib import Path
 
-import cappa
 import pytest
-from cappa.base import invoke
 
-from neatfile.cli import NeatFile, configure_output
-from neatfile.commands import JOURNAL_DAMAGED_LINES_DROPPED_MESSAGE, JOURNAL_WRITE_FAILED_MESSAGE
-from neatfile.features import (
-    CommittedChange,
-    JournalWriteError,
-    committing,
-    journal_path,
-    read_journal,
-)
-from neatfile.features.committing import BACKUP_LOCATION_MESSAGE, PARTIAL_MOVE_MESSAGE
+from neatfile.commands import JOURNAL_DAMAGED_LINES_DROPPED_MESSAGE
+from neatfile.features import JournalWriteError, committing, journal_path, read_journal
+from neatfile.features.applying import JOURNAL_WRITE_FAILED_MESSAGE
+from neatfile.features.committing import BACKUP_LOCATION_MESSAGE, ORIGINAL_NOT_DELETED_MESSAGE
+from neatfile.views.results import PUT_BACK_HINT
+from tests.cli.conftest import run_cli, without_whitespace
 
 CLEAN_ARGS = ["--separator", "DASH", "--date-format", ""]
-
-
-def _run(argv: list[str]) -> int | str | None:
-    """Invoke the CLI and return its exit code."""
-    with pytest.raises(cappa.Exit) as exit_info:
-        invoke(obj=NeatFile, argv=argv, deps=[configure_output])
-    return exit_info.value.code
-
-
-def _without_whitespace(text: str) -> str:
-    """Remove all whitespace so assertions survive Rich wrapping long lines.
-
-    Captured output has `tmp_path` stripped by the `capsys_strip_tmp_path` setting.
-    """
-    return "".join(text.split())
 
 
 def test_clean_records_each_renamed_file(create_file) -> None:
@@ -44,7 +23,7 @@ def test_clean_records_each_renamed_file(create_file) -> None:
     second = create_file("baz qux.txt")
 
     # When: Cleaning both files in one run
-    _run(["clean", str(first), str(second), *CLEAN_ARGS])
+    run_cli(["clean", str(first), str(second), *CLEAN_ARGS])
 
     # Then: The journal holds one entry per file, all from the same run
     entries = read_journal(journal_path()).entries
@@ -63,7 +42,7 @@ def test_journal_paths_have_no_parent_folder_segments(create_file, tmp_path) -> 
     detour.mkdir()
 
     # When: Cleaning the file, then removing the folder the path passed through
-    _run(["clean", str(detour / ".." / file.name), *CLEAN_ARGS])
+    run_cli(["clean", str(detour / ".." / file.name), *CLEAN_ARGS])
     detour.rmdir()
 
     # Then: The entry names the file and its new name directly
@@ -79,7 +58,7 @@ def test_sort_records_the_move(mock_project) -> None:
     file = originals / "quick brown fox.txt"
 
     # When: Sorting the file into the project
-    _run(["sort", str(file), "--project", "mock_folder_project"])
+    run_cli(["sort", str(file), "--project", "mock_folder_project"])
 
     # Then: The entry records the move into the project
     (entry,) = read_journal(journal_path()).entries
@@ -103,10 +82,10 @@ def test_runs_that_change_nothing_record_nothing(
     # Given: A file, and moves that fail when requested
     file = create_file(file_name)
     if commits_fail:
-        mocker.patch("neatfile.features.committing.move_file", side_effect=OSError("move failed"))
+        mocker.patch("neatfile.features.applying.move_file", side_effect=OSError("move failed"))
 
     # When: Cleaning the file
-    _run(["clean", str(file), *CLEAN_ARGS, *extra_args])
+    run_cli(["clean", str(file), *CLEAN_ARGS, *extra_args])
 
     # Then: No journal exists
     assert not journal_path().exists()
@@ -120,7 +99,7 @@ def test_replaced_file_backup_is_recorded(create_file) -> None:
     create_file("foo-bar.txt", content="old content")
 
     # When: Cleaning the file
-    _run(["clean", str(file), *CLEAN_ARGS])
+    run_cli(["clean", str(file), *CLEAN_ARGS])
 
     # Then: The entry names a backup holding the replaced file's content
     (entry,) = read_journal(journal_path()).entries
@@ -138,12 +117,12 @@ def test_journal_unwritable_stops_before_changes(
     file = create_file("foo bar.txt")
 
     # When: Cleaning the file
-    code = _run(["clean", str(file), *CLEAN_ARGS])
+    code = run_cli(["clean", str(file), *CLEAN_ARGS])
 
     # Then: The run fails, names the journal, and leaves the file alone
     captured = capsys.readouterr()
     assert code == 1
-    assert _without_whitespace(str(journal_path().relative_to(tmp_path))) in _without_whitespace(
+    assert without_whitespace(str(journal_path().relative_to(tmp_path))) in without_whitespace(
         captured.out + captured.err
     )
     assert file.exists()
@@ -162,42 +141,42 @@ def test_journal_append_failure_stops_later_changes(
         create_file("alpha-one.txt", content="old alpha")
         create_file("beta-two.txt", content="old beta")
     append_error = OSError("disk full")
-    unrecorded: list[CommittedChange] = []
+    unrecorded: list[tuple[Path, Path, Path | None]] = []
 
     def _fail_record(*, source: Path, destination: Path, backup: Path | None) -> None:
-        unrecorded.append(CommittedChange(source=source, destination=destination, backup=backup))
+        unrecorded.append((source, destination, backup))
         raise JournalWriteError(journal_path(), append_error)
 
     mocker.patch("neatfile.commands.RunRecorder.record", side_effect=_fail_record)
 
     # When: Cleaning both files
-    code = _run(["clean", str(first), str(second), *CLEAN_ARGS])
+    code = run_cli(["clean", str(first), str(second), *CLEAN_ARGS])
 
     # Then: The run fails after the first file and names the journal and the moved file
-    captured = _without_whitespace("".join(capsys.readouterr()))
-    (change,) = unrecorded
+    captured = without_whitespace("".join(capsys.readouterr()))
+    ((source, destination, backup),) = unrecorded
     expected = JOURNAL_WRITE_FAILED_MESSAGE.format(
         error=append_error,
-        source=change.source.relative_to(tmp_path),
-        destination=change.destination.relative_to(tmp_path),
+        source=source.relative_to(tmp_path),
+        destination=destination.relative_to(tmp_path),
     )
     assert code == 1
-    assert _without_whitespace(expected) in captured
-    assert _without_whitespace(str(journal_path().relative_to(tmp_path))) in captured
+    assert without_whitespace(expected) in captured
+    assert without_whitespace(str(journal_path().relative_to(tmp_path))) in captured
     assert [first.exists(), second.exists()].count(True) == 1
-    assert (change.backup is not None) == replaces_existing
-    if change.backup is not None:
+    assert (backup is not None) == replaces_existing
+    if backup is not None:
         backup_location = BACKUP_LOCATION_MESSAGE.format(
-            destination=change.destination.relative_to(tmp_path),
-            backup=change.backup.relative_to(tmp_path),
+            destination=destination.relative_to(tmp_path),
+            backup=backup.relative_to(tmp_path),
         )
-        assert _without_whitespace(backup_location) in captured
+        assert without_whitespace(backup_location) in captured
 
 
-def test_original_left_behind_is_reported_and_not_recorded(
+def test_file_whose_original_cannot_be_deleted_stays_where_it_was(
     tmp_path, create_file, mocker, capsys
 ) -> None:
-    """Verify a move whose original cannot be deleted is reported and kept out of the journal."""
+    """Verify a copied file is taken back and reported when its original cannot be deleted."""
     # Given: A file on what reports as another filesystem, whose original cannot be deleted
     # after it is copied
     source = create_file("foo bar.txt", content="content")
@@ -220,22 +199,22 @@ def test_original_left_behind_is_reported_and_not_recorded(
     mocker.patch.object(Path, "replace", autospec=True, side_effect=_cross_device_for_source)
 
     # When: Cleaning the file
-    _run(["clean", str(source), *CLEAN_ARGS])
+    run_cli(["clean", str(source), *CLEAN_ARGS])
 
-    # Then: Both copies remain, the step is reported, and nothing is recorded
+    # Then: Nothing changed, the reason is reported, and nothing is recorded
     captured = capsys.readouterr()
-    expected = PARTIAL_MOVE_MESSAGE.format(
+    expected = ORIGINAL_NOT_DELETED_MESSAGE.format(
         source=source.relative_to(tmp_path),
         destination=destination.relative_to(tmp_path),
         error=delete_error,
     )
-    assert _without_whitespace(expected) in _without_whitespace(captured.out + captured.err)
-    assert source.exists()
-    assert destination.read_text() == "content"
+    assert without_whitespace(expected) in without_whitespace(captured.out + captured.err)
+    assert source.read_text() == "content"
+    assert not destination.exists()
     assert not read_journal(journal_path()).entries
 
 
-def test_interrupted_run_keeps_records_of_finished_files(create_file, mocker) -> None:
+def test_interrupted_run_keeps_records_of_finished_files(create_file, mocker, capsys) -> None:
     """Verify files moved before an interrupt stay in the journal."""
     # Given: Three files, and a move that is interrupted on the third file
     files = [create_file(name) for name in ("alpha one.txt", "beta two.txt", "gamma three.txt")]
@@ -248,17 +227,15 @@ def test_interrupted_run_keeps_records_of_finished_files(create_file, mocker) ->
             raise KeyboardInterrupt
         return real_move_file(source=source, destination=destination, keep_backup=keep_backup)
 
-    mocker.patch("neatfile.features.committing.move_file", side_effect=_interrupt_third)
+    mocker.patch("neatfile.features.applying.move_file", side_effect=_interrupt_third)
 
     # When: Cleaning the files and the run is interrupted
-    with pytest.raises(KeyboardInterrupt):
-        invoke(
-            obj=NeatFile,
-            argv=["clean", *(str(file) for file in files), *CLEAN_ARGS],
-            deps=[configure_output],
-        )
+    code = run_cli(["clean", *(str(file) for file in files), *CLEAN_ARGS])
 
-    # Then: The journal records the two files that moved
+    # Then: The run fails with its report and the way back, and the journal records the two files that moved
+    assert code == 1
+    captured = capsys.readouterr()
+    assert PUT_BACK_HINT.format(files="them") in captured.out + captured.err
     entries = read_journal(journal_path()).entries
     assert [entry.source for entry in entries] == [path.absolute() for path in calls[:2]]
     assert all(entry.destination.exists() for entry in entries)
@@ -274,7 +251,7 @@ def test_trims_to_undo_history_runs(
 
     # When: Three runs each rename one file
     for name in ("alpha one.txt", "beta two.txt", "gamma three.txt"):
-        _run(["clean", str(create_file(name)), *CLEAN_ARGS])
+        run_cli(["clean", str(create_file(name)), *CLEAN_ARGS])
         run_ids.append(read_journal(journal_path()).entries[-1].run_id)
 
     # Then: Only the last two runs remain
@@ -287,12 +264,12 @@ def test_zero_history_deletes_journal(
 ) -> None:
     """Verify setting `undo_history_runs` to 0 deletes the journal on the next run."""
     # Given: A journal from a run with the default history
-    _run(["clean", str(create_file("alpha one.txt")), *CLEAN_ARGS])
+    run_cli(["clean", str(create_file("alpha one.txt")), *CLEAN_ARGS])
     assert journal_path().exists()
 
     # When: Another run commits a file with the journal turned off
     write_user_config({"undo_history_runs": 0})
-    _run(["clean", str(create_file("beta two.txt")), *CLEAN_ARGS])
+    run_cli(["clean", str(create_file("beta two.txt")), *CLEAN_ARGS])
 
     # Then: No journal remains
     assert not journal_path().exists()
@@ -306,14 +283,14 @@ def test_damaged_lines_dropped_are_reported(tmp_path, create_file, capsys) -> No
     journal.write_text("not json\n")
 
     # When: A run commits a file
-    _run(["clean", str(create_file("alpha one.txt")), *CLEAN_ARGS])
+    run_cli(["clean", str(create_file("alpha one.txt")), *CLEAN_ARGS])
 
     # Then: The damaged line is dropped and reported by number
     captured = capsys.readouterr()
     expected = JOURNAL_DAMAGED_LINES_DROPPED_MESSAGE.format(
         line_numbers="1", path=journal.relative_to(tmp_path)
     )
-    assert _without_whitespace(expected) in _without_whitespace(captured.out + captured.err)
+    assert without_whitespace(expected) in without_whitespace(captured.out + captured.err)
     contents = read_journal(journal)
     assert contents.damaged_line_numbers == ()
     assert len(contents.entries) == 1
