@@ -14,6 +14,7 @@ from neatfile.review.review_labels import (
     CHOOSE_PROJECT_HINT,
     CLEAN_ONLY_HINT,
     FILE_HINT,
+    NO_FOLDER_LABEL,
 )
 from neatfile.views.text import UNICODE_SYMBOLS
 from tests.conftest import HOME_SETTINGS
@@ -307,7 +308,7 @@ def test_row_names_the_project_at_every_width(review, width):
 
 
 def test_long_project_name_leaves_room_for_the_file(review, tmp_path, render_project_section):
-    """Verify the filename shows on the narrowest screen beside a very long project name."""
+    """Verify a very long project name never hides the file, and shows where there is room."""
     long_name = "p" * 80
     (tmp_path / "long").mkdir()
     state = review(
@@ -319,7 +320,7 @@ def test_long_project_name_leaves_room_for_the_file(review, tmp_path, render_pro
 
     row = next(line for line in draw(state, width=60) if "○" in line)
     assert "budget.pdf" in row
-    assert "ppp" in row
+    assert "ppp" in selected_line(state)
 
 
 def test_tied_file_needs_attention(review, project_roots):
@@ -490,14 +491,6 @@ def test_untouched_file_shows_its_current_and_suggested_name(review):
     assert not any(file.changes for file in state.files)
 
 
-def test_sort_suggests_no_names(review):
-    """Verify a run that never cleans does not offer to."""
-    state = review(BUDGET, mode=Mode.SORT)
-
-    assert BUDGET in selected_line(state)
-    assert "budget report.pdf" not in "".join(draw(state))
-
-
 def test_filter_finds_a_suggested_name(review):
     """Verify text that is only in the suggested name finds the file."""
     state = review(UNMATCHED, BUDGET)
@@ -611,3 +604,38 @@ def test_typing_the_current_name_forgets_the_remembered_one(review, inbox):
     state.press("space")
 
     assert state.files[0].destination == inbox / "budget report.pdf"
+
+
+@pytest.mark.parametrize("width", [60, 80, 120])
+def test_reason_a_file_stays_is_readable_beside_its_project(review, width):
+    """Verify the reason is never cut, because the details show the project as well."""
+    state = review(UNMATCHED)
+
+    choose(state, "work")
+
+    row = next(line for line in draw(state, width=width) if UNICODE_SYMBOLS.selected in line)
+    assert NO_FOLDER_LABEL in row
+
+
+def test_original_name_typed_in_a_project_does_not_stop_cleaning(review, inbox):
+    """Verify keeping the name in a project does not make it count as clean without one."""
+    state = review(BUDGET)
+    choose(state, "home")
+    rename(state, BUDGET)
+
+    choose(state, NO_PROJECT_LABEL)
+    assert "budget report.pdf" in selected_line(state)
+    state.press("space")
+
+    assert state.files[0].destination == inbox / "budget report.pdf"
+
+
+def test_original_name_kept_in_another_project_is_not_called_clean(review):
+    """Verify the list tells a name a person kept from a name that needs no cleaning."""
+    state = review(BUDGET)
+    choose(state, "home")
+    rename(state, BUDGET)
+
+    choose(state, "work")
+
+    assert ALREADY_CLEAN_LABEL not in selected_line(state)

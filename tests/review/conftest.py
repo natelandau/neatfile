@@ -51,9 +51,9 @@ def list_pane(state):
     return [line[1:right_border] for line in lines[1:bottom]]
 
 
-def details(state):
+def details(state, *, width=120, height=40):
     """Return the text of the details below the file list."""
-    lines = draw(state)
+    lines = draw(state, width=width, height=height)
     top = next(place for place, line in enumerate(lines) if DETAILS_TITLE in line)
     return "\n".join(line[2:-2] for line in lines[top + 1 : -2])
 

@@ -26,7 +26,6 @@ from neatfile.review import (
     ScreenOutcome,
 )
 from neatfile.review.file_details import PATH_NOT_FOUND_MESSAGE, UNUSABLE_NAME_MESSAGE
-from neatfile.review.layout import DETAILS_TITLE
 from neatfile.review.review_labels import (
     CHOOSE_FOLDER_HINT,
     FILE_HINT,
@@ -604,7 +603,7 @@ def test_filter_finds_a_file_by_either_name(review, plan_file, text, is_skipped)
     type_text(state, text)
 
     assert "c_d.txt" not in "\n".join(list_pane(state))
-    assert ("a b.txt" if is_skipped else "a_b.txt") in selected_line(state)
+    assert "a b.txt" in selected_line(state)
 
 
 @pytest.mark.parametrize("sorts", [True, False], ids=["process", "clean"])
@@ -888,12 +887,9 @@ def test_long_names_never_hide_the_folder_or_the_reason(
     press_all(state, *mode_keys)
 
     # When: Drawing the details on a small screen
-    drawn = draw(state, width=width, height=height)
-    details_start = next(i for i, line in enumerate(drawn) if DETAILS_TITLE in line)
-    lines = drawn[details_start:]
+    shown = details(state, width=width, height=height)
 
     # Then: The current and new names, the folder, and the reason all show
-    shown = "\n".join(lines)
     assert len(new_name) == 247
     assert "word word" in shown
     assert "word_word" in shown

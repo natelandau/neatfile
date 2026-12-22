@@ -34,7 +34,9 @@ _LIST_WIDTH_PERCENT = 55
 _MIN_WIDTH_FOR_NOTES = 72
 _COLUMN_GAP = 2
 _NARROW_PLACE_WIDTH = 9
-_MIN_PLACE_WIDTH = 12
+# Enough for the longest status
+_MIN_PLACE_WIDTH = 15
+_MIN_PROJECT_WIDTH = 4
 _MAX_PLACE_WIDTH = 28
 # Fewer lines than this are better used for files than for the titles of the columns
 _MIN_LINES_FOR_TITLES = 4
@@ -155,7 +157,8 @@ class _TwoPanes:
     def _stacked(self, *, console: Console, options: ConsoleOptions, height: int) -> list[_Line]:
         """Return the files with their details below them."""
         content = self._details_lines(console=console, options=options, width=self.width)
-        shown_rows = min(len(content), self._most_details_rows())
+        most_rows = details_rows(width=self.width, height=self.height, is_always_below=True)
+        shown_rows = min(len(content), most_rows)
         details_height = shown_rows + _BORDER_SIZE
         if not shown_rows:
             return self._list_pane(
@@ -176,12 +179,6 @@ class _TwoPanes:
                 height=details_height,
             ),
         ]
-
-    def _most_details_rows(self) -> int:
-        """Count the lines of details that fit on this screen."""
-        return details_rows(
-            width=self.width, height=self.height, is_always_below=self.columns is not None
-        )
 
     def _list_pane(
         self, *, console: Console, options: ConsoleOptions, width: int, height: int
@@ -276,15 +273,29 @@ class _TwoPanes:
         return shown.translate(_ASCII_REPLACEMENTS) if console.options.ascii_only else shown
 
 
-def _project_note(project: str, *, place: str, width: int, symbols: Symbols) -> str:
-    """Return a project with a place in it, each shortened so both can be recognized."""
+def _project_note(project: str, *, entry: ListRow, width: int, symbols: Symbols) -> str:
+    """Return a project with the place or status of a file in it, shortened to fit.
+
+    A status is the only sign of why a file stays, so the project makes room for it.
+    """
     project = display_text(project)
+    place = display_text(entry.status or entry.note)
     if not place:
         return shorten_middle(project, width, ellipsis=symbols.ellipsis)
     divider = f" {symbols.selected} "
-    project = shorten_middle(project, width // 2, ellipsis=symbols.ellipsis)
+    project_width = width // 2
+    if entry.status:
+        project_width = width - cell_len(divider) - cell_len(place)
+        if project_width < _MIN_PROJECT_WIDTH:
+            return shorten_middle(place, width, ellipsis=symbols.ellipsis)
+    project = shorten_middle(project, project_width, ellipsis=symbols.ellipsis)
     place_width = max(width - cell_len(project) - cell_len(divider), 0)
     return f"{project}{divider}{shorten_middle(place, place_width, ellipsis=symbols.ellipsis)}"
+
+
+def _dim_text(text: str, *, width: int, symbols: Symbols) -> Text:
+    """Return text that fits and does not stand out."""
+    return Text(shorten_middle(display_text(text), width, ellipsis=symbols.ellipsis), style="dim")
 
 
 def _shown_name(entry: ListRow, name: str, *, width: int, symbols: Symbols) -> Text:
@@ -349,7 +360,7 @@ def _column_titles(columns: ListColumns, *, widths: _ColumnWidths, symbols: Symb
 
 def _cells(entry: ListRow, *, widths: _ColumnWidths, symbols: Symbols) -> Text:
     """Return the names of a file and where it goes, each in its own column."""
-    place = display_text(entry.status or entry.note)
+    place = entry.status or entry.note
     if not (entry.new_name or entry.project or place):
         # A path that was not found has nothing else to show
         name_width = widths.name + widths.new_name + widths.place + _COLUMN_GAP
@@ -357,24 +368,16 @@ def _cells(entry: ListRow, *, widths: _ColumnWidths, symbols: Symbols) -> Text:
 
     # The name the file will have stands out, and the other one is dim
     if entry.is_renamed:
-        name = Text(
-            shorten_middle(display_text(entry.name), widths.name, ellipsis=symbols.ellipsis),
-            style="dim",
-        )
+        name = _dim_text(entry.name, width=widths.name, symbols=symbols)
         new_name = _shown_name(entry, entry.new_name, width=widths.new_name, symbols=symbols)
     else:
         name = _shown_name(entry, entry.name, width=widths.name, symbols=symbols)
-        new_name = Text(
-            shorten_middle(
-                display_text(entry.new_name), widths.new_name, ellipsis=symbols.ellipsis
-            ),
-            style="dim",
-        )
+        new_name = _dim_text(entry.new_name, width=widths.new_name, symbols=symbols)
     if entry.project:
-        place = _project_note(entry.project, place=place, width=widths.place, symbols=symbols)
-    place = shorten_middle(place, widths.place, ellipsis=symbols.ellipsis)
+        place = _project_note(entry.project, entry=entry, width=widths.place, symbols=symbols)
+    shown_place = _dim_text(place, width=widths.place, symbols=symbols)
     return _in_columns(
-        [(name, widths.name), (new_name, widths.new_name), (Text(place, style="dim"), widths.place)]
+        [(name, widths.name), (new_name, widths.new_name), (shown_place, widths.place)]
     )
 
 

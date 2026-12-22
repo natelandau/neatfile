@@ -181,13 +181,16 @@ class ReviewLabels:
             self._folder_names[key] = folder_label(folder, project)
         return self._folder_names[key]
 
-    def file_row(self, file: ResolvedFile, *, index: int, group: str) -> ListRow:
+    def file_row(
+        self, file: ResolvedFile, *, index: int, group: str, has_typed_name: bool
+    ) -> ListRow:
         """Build the list row for one file.
 
         Args:
             file (ResolvedFile): The file as it is resolved now.
             index (int): The file's place in the plan.
             group (str): The heading the row belongs under.
+            has_typed_name (bool): Whether a person typed a name for the file.
 
         Returns:
             ListRow: The row.
@@ -209,7 +212,7 @@ class ReviewLabels:
             group=group,
             included=changes,
             name=current_name,
-            new_name=self._new_name_text(file, new_name=new_name),
+            new_name=self._new_name_text(file, new_name=new_name, has_typed_name=has_typed_name),
             is_renamed=changes and new_name != current_name,
             note=self._destination(file) if changes else "",
             status=self._status(file, changes=changes),
@@ -262,14 +265,14 @@ class ReviewLabels:
             " · ".join(parts), filter_text=filter_text, hidden_count=hidden_count
         )
 
-    def _new_name_text(self, file: ResolvedFile, *, new_name: str) -> str:
+    def _new_name_text(self, file: ResolvedFile, *, new_name: str, has_typed_name: bool) -> str:
         """Return the new name, or say why there is none in a run that cleans."""
         plan = file.plan
         if new_name != plan.source.name:
             return new_name
         if not self._plan.cleans or (plan.needs_project and not plan.suggested_name):
             return ""
-        is_clean = (plan.suggested_name or plan.name) == plan.source.name
+        is_clean = plan.name == plan.source.name and not has_typed_name
         return ALREADY_CLEAN_LABEL if is_clean else NAME_UNCHANGED_MESSAGE
 
     def _status(self, file: ResolvedFile, *, changes: bool) -> str:

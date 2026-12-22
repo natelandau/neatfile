@@ -45,7 +45,6 @@ from .project_picker import (
 )
 from .review_labels import (
     ALL_FILES_GROUP,
-    ALREADY_CLEAN_LABEL,
     APPLY_HINT,
     CHOOSE_PROJECT_KEYS,
     FILE_HINT,
@@ -312,9 +311,9 @@ class ReviewState:
         elif text != name_when_included(self._files[index]):
             self._typed_names[index] = name
         if plan.needs_project:
-            # The list offers the typed name also when the file cannot be cleaned now
-            self._assign(index, WithoutProject.UNTOUCHED)
-            if not keeps_current:
+            if keeps_current:
+                self._assign(index, WithoutProject.UNTOUCHED)
+            else:
                 self._clean_only(index)
         else:
             self._decide(index, replace(self._decisions[index], name=name, left=None))
@@ -335,6 +334,9 @@ class ReviewState:
         """
         source = self._plans[index].source
         typed_name = self._typed_names.get(index)
+        if typed_name == source.name and not isinstance(assignment, ProjectChoice):
+            # A person kept this name for a project, which says nothing about cleaning it later
+            typed_name = None
         if self._catalog is None or assignment is WithoutProject.UNTOUCHED:
             untouched = self._plan.files[index]
             if typed_name is None or not self._can_clean:
@@ -365,6 +367,8 @@ class ReviewState:
         """Clean a file in its folder, or show the problem in the list where another choice can be made."""
         problem = self._assign(index, WithoutProject.CLEAN_ONLY)
         if problem is not None:
+            # The list offers a typed name also when the file cannot be cleaned now
+            self._assign(index, WithoutProject.UNTOUCHED)
             self._open_picker(index, current=WithoutProject.CLEAN_ONLY, error=problem)
 
     def _toggle(self, index: int) -> None:
@@ -502,7 +506,12 @@ class ReviewState:
 
     def _row(self, index: int) -> ListRow:
         """Build the list row for one file."""
-        return self._labels.file_row(self._files[index], index=index, group=self._group(index))
+        return self._labels.file_row(
+            self._files[index],
+            index=index,
+            group=self._group(index),
+            has_typed_name=index in self._typed_names,
+        )
 
     def _ordered_rows(self) -> list[ListRow]:
         """Return the rows group by group, in plan order within each group."""
@@ -554,9 +563,8 @@ class ReviewState:
         if plan.needs_project:
             message = CHOOSE_PROJECT_OR_CLEAN_MESSAGE if self._can_clean else CHOOSE_PROJECT_MESSAGE
             values = [("Now", plan.source.name)]
-            if plan.suggested_name:
-                is_clean = plan.suggested_name == plan.source.name
-                values.append(("Clean", ALREADY_CLEAN_LABEL if is_clean else plan.suggested_name))
+            if new_name := self._rows[index].new_name:
+                values.append(("Clean", new_name))
             return TextDetails(message, values=tuple(values))
         details = FileDetails(
             file=self._files[index],

@@ -85,7 +85,6 @@ class FileList:
             rows (Sequence[ListRow]): The rows in order, with the rows of each group together.
         """
         self._rows = tuple(rows)
-        self._has_new_names = any(row.new_name for row in self._rows)
         self._filter_text = ""
         self._matching = self._rows
         # Survives a filter that matches nothing, so clearing the filter restores the selection
@@ -118,7 +117,7 @@ class FileList:
     @property
     def has_new_names(self) -> bool:
         """Return whether any row, also a hidden one, says something about a new name."""
-        return self._has_new_names
+        return any(row.new_name for row in self._rows)
 
     @property
     def page(self) -> int:
@@ -157,7 +156,6 @@ class FileList:
         """
         previous = self._rows
         self._rows = tuple(rows)
-        self._has_new_names = any(row.new_name for row in self._rows)
         self._show_matching(previous=previous, kept={row.index for row in self._matching})
 
     def visible(self, height: int) -> tuple[ListRow | str, ...]:
