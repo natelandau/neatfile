@@ -119,7 +119,7 @@ def test_project_in_a_locked_folder_never_hides_the_others(
     locked.chmod(0)
 
     try:
-        with pytest.raises(UnusableProjectError):
+        with pytest.raises(UnusableProjectError, match="Permission denied"):
             catalog.settings_for("a")
         assert catalog.find_problems() == ()
     finally:

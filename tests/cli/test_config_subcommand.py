@@ -28,6 +28,7 @@ from neatfile.views.settings import (
     CREATE_FILE_HINT,
     DEFAULTS_HEADING,
     EMPTY_VALUE,
+    FOLDER_CANNOT_BE_OPENED_NOTE,
     FOLDER_NOT_FOUND_NOTE,
     PROJECTS_HEADING,
     describe_value,
@@ -441,11 +442,18 @@ def test_config_lists_a_project_with_a_problem_and_says_what_is_wrong(
     with user_file.open("a") as handle:
         handle.write(f'[projects.gone]\npath = "{tmp_path / "nowhere"}"\n')
         handle.write('[projects.broken]\ndepth = "a\\u001bb"\n')
+        handle.write(f'[projects.locked]\npath = "{tmp_path / "private" / "files"}"\n')
+    (tmp_path / "private" / "files").mkdir(parents=True)
+    (tmp_path / "private").chmod(0)
 
-    output, _ = _run_config(["config"], capsys)
+    try:
+        output, _ = _run_config(["config"], capsys)
+    finally:
+        (tmp_path / "private").chmod(0o700)
 
     rows = {row.split()[0]: row for row in _section_lines(output, PROJECTS_HEADING)}
-    assert {"gone", "broken"} <= set(rows)
+    assert {"gone", "broken", "locked"} <= set(rows)
+    assert FOLDER_CANNOT_BE_OPENED_NOTE in rows["locked"]
     assert FOLDER_NOT_FOUND_NOTE in rows["gone"]
     assert "path" in rows["broken"]
     assert "depth" in rows["broken"]

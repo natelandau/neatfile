@@ -7,6 +7,7 @@ from pathlib import Path
 from nclutils import pp
 
 from neatfile.constants import MATCHING_STOPWORDS, NEATFILE_IGNORE_NAME, NEATFILE_NAME, FolderType
+from neatfile.utils.paths import path_exists
 from neatfile.utils.strings import (
     remove_inner_apostrophes,
     strip_special_chars,
@@ -54,7 +55,7 @@ class Folder:
         """
         marker = self.path / NEATFILE_IGNORE_NAME
         try:
-            return marker.exists()
+            return path_exists(marker)
         except OSError as error:
             pp.warning(
                 display_text(

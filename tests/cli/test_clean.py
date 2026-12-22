@@ -562,6 +562,23 @@ def test_missing_path_does_not_stop_the_run(create_file, capsys):
     assert "nope.txt" in capsys.readouterr().err
 
 
+def test_path_in_a_locked_folder_does_not_stop_the_run(tmp_path, create_file, capsys):
+    """Verify the other files are renamed when a path cannot be checked, and the reason is shown."""
+    file = create_file("foo bar.txt")
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0)
+
+    try:
+        code = run_cli(["clean", str(locked / "secret.txt"), str(file), *CLEAN_ARGS])
+    finally:
+        locked.chmod(0o700)
+
+    assert code == 1
+    assert file.with_name("foo-bar.txt").exists()
+    assert "Permission denied" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("dry_run_args", [[], ["--dry-run"]], ids=["real", "dry-run"])
 def test_file_named_in_two_letter_cases_is_planned_once(
     tmp_path, case_blind_folder, capsys, dry_run_args

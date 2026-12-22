@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from neatfile.config import toml_key
 from neatfile.models import Project
+from neatfile.utils.paths import is_folder, path_exists
 
 if TYPE_CHECKING:
     from neatfile.config import Settings
@@ -55,8 +56,8 @@ def open_project(settings: Settings) -> Project:
         project = Project.from_config(
             project=config.project, strip_stopwords=config.strip_stopwords
         )
-        is_folder = project.path.is_dir()
-        exists = is_folder or project.path.exists()
+        is_usable = is_folder(project.path)
+        exists = path_exists(project.path)
     except (OSError, RuntimeError) as error:
         # pathlib raises RuntimeError for the home folder of an unknown user and for a link loop
         reason = (error.strerror if isinstance(error, OSError) else None) or error
@@ -66,7 +67,7 @@ def open_project(settings: Settings) -> Project:
             ),
             help_line,
         ) from error
-    if not is_folder:
+    if not is_usable:
         path = config.project.path.expanduser().absolute()
         problem = PROJECT_PATH_NOT_FOLDER_MESSAGE if exists else PROJECT_FOLDER_NOT_FOUND_MESSAGE
         raise UnusableProjectError(problem.format(name=name, path=path), help_line)

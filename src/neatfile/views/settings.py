@@ -21,7 +21,7 @@ from neatfile.config import (
     describe_projects,
     load_package_defaults,
 )
-from neatfile.utils.paths import shorten_home
+from neatfile.utils.paths import is_folder, path_exists, shorten_home
 from neatfile.utils.text import display_text
 
 from .text import fold_cells, output_width, pad_cells
@@ -33,6 +33,7 @@ FILE_LABEL = "File:"
 EMPTY_VALUE = "empty"
 FOLDER_NOT_FOUND_NOTE = "folder not found"
 NOT_A_FOLDER_NOTE = "not a folder"
+FOLDER_CANNOT_BE_OPENED_NOTE = "folder cannot be opened"
 NO_SETTINGS_FILE_MESSAGE = "You have no settings file, so these are the defaults."
 CREATE_FILE_HINT = "Make one: neatfile config --create"
 _INDENT = "  "
@@ -120,9 +121,13 @@ def _project_value(project: ProjectConfig) -> str:
     """Show a project's folder, with a note when it is not a folder that exists."""
     shown = shorten_home(display_text(str(project.path)))
     folder = project.path.expanduser()
-    if folder.is_dir():
-        return shown
-    return f"{shown} ({NOT_A_FOLDER_NOTE if folder.exists() else FOLDER_NOT_FOUND_NOTE})"
+    try:
+        if is_folder(folder):
+            return shown
+        note = NOT_A_FOLDER_NOTE if path_exists(folder) else FOLDER_NOT_FOUND_NOTE
+    except OSError:
+        note = FOLDER_CANNOT_BE_OPENED_NOTE
+    return f"{shown} ({note})"
 
 
 def _project_rows(settings: Settings) -> list[_Row]:

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from nclutils import pp
 
 from neatfile.constants import FolderType, ProjectType
+from neatfile.utils.paths import is_folder
 from neatfile.utils.text import display_text
 
 from .folder import Folder
@@ -72,11 +73,11 @@ def _list_usable_folders(directory: Path, *, folder_type: FolderType) -> list[Pa
     folders: list[Path] = []
     has_warned = False
     for item in _list_children(directory):
-        # The name test comes first so files and rejected names skip the stat in is_dir
+        # The name test comes first so files and rejected names skip the disk read
         if not _is_usable_name(name=item.name, folder_type=folder_type):
             continue
         try:
-            if item.is_dir():
+            if is_folder(item):
                 folders.append(item)
         except OSError as error:
             if not has_warned:
