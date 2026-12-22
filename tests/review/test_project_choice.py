@@ -8,7 +8,13 @@ from neatfile.features import build_unassigned_plan
 from neatfile.models import LeftReason
 from neatfile.review import ReviewState, ScreenOutcome
 from neatfile.review.project_picker import CLEAN_ONLY_LABEL, NO_PROJECT_LABEL
-from neatfile.review.review_labels import CHOOSE_PROJECT_HINT, NO_CHANGE_LABEL
+from neatfile.review.review_labels import (
+    APPLY_HINT,
+    CHOOSE_PROJECT_HINT,
+    CLEAN_ONLY_HINT,
+    FILE_HINT,
+    NO_CHANGE_LABEL,
+)
 from neatfile.views.text import UNICODE_SYMBOLS
 from tests.conftest import HOME_SETTINGS
 from tests.review.conftest import draw, erase_all, key_line, press_all, selected_line, type_text
@@ -81,10 +87,16 @@ def test_choosing_a_project_renames_and_files_the_file(review, project_roots):
     assert state.press("enter") is ScreenOutcome.APPLY
 
 
-@pytest.mark.parametrize("key", ["space", "e", "f", "left", "right"])
-def test_file_keys_do_nothing_without_a_project(review, key):
-    """Verify no key but `p` can change a file that has no project, or start changing it."""
-    state = review(BUDGET, OTHER_BUDGET)
+@pytest.mark.parametrize(
+    ("mode", "key"),
+    [
+        *((Mode.PROCESS, key) for key in ("f", "left", "right")),
+        *((Mode.SORT, key) for key in ("space", "e", "f", "left", "right")),
+    ],
+)
+def test_file_keys_do_nothing_without_a_project(review, mode, key):
+    """Verify no key that needs a project, or a run that cleans, changes a file without one."""
+    state = review(BUDGET, OTHER_BUDGET, mode=mode)
     before = state.decisions
 
     state.press(key)
@@ -421,3 +433,131 @@ def test_clean_only_file_with_a_clean_name_says_so(review):
     assert CLEAN_ONLY_LABEL in selected_line(state)
     assert NO_CHANGE_LABEL in selected_line(state)
     assert state.press("enter") is None
+
+
+def test_space_cleans_a_file_and_space_again_leaves_it_untouched(review, inbox):
+    """Verify one key cleans a file in place, and the same key takes it back."""
+    state = review(BUDGET)
+    before = state.decisions
+
+    state.press("space")
+    assert state.files[0].destination == inbox / "budget report.pdf"
+
+    state.press("space")
+    assert state.decisions == before
+    assert state.plan.files[0].needs_project
+
+
+def test_space_does_not_change_where_the_list_starts(review):
+    """Verify cleaning one file never changes the project offered for the next."""
+    state = review(BUDGET, OTHER_BUDGET, UNMATCHED)
+    choose(state, "work")
+
+    press_all(state, "down", "space", "down", "p", "enter")
+
+    assert state.files[2].plan.project.name == "work"
+
+
+def test_typing_a_name_makes_the_file_clean_only(review, inbox):
+    """Verify a typed name is used without a project, and stays through every later change."""
+    state = review(BUDGET)
+
+    rename(state, "mine.pdf")
+    assert state.files[0].destination == inbox / "mine.pdf"
+
+    press_all(state, "space", "space")
+    assert state.files[0].destination == inbox / "mine.pdf"
+
+    choose(state, "home")
+    assert state.files[0].destination.name == "mine.pdf"
+
+
+def test_accepting_the_current_name_leaves_the_file_untouched(review):
+    """Verify opening the name field and pressing Enter changes nothing."""
+    state = review(BUDGET)
+    before = state.decisions
+
+    press_all(state, "e", "enter")
+
+    assert state.decisions == before
+
+
+def test_clean_only_files_with_one_name_get_a_number(review):
+    """Verify two files cleaned to the same name both stay, and the numbered one is marked."""
+    state = review(BUDGET, "budget report 2024-03-01.pdf")
+
+    press_all(state, "space", "down", "space")
+
+    assert len({file.destination for file in state.files}) == 2
+    assert UNICODE_SYMBOLS.attention in selected_line(state)
+
+
+def test_clean_only_file_backs_up_the_file_it_replaces(review, inbox):
+    """Verify a name taken by a file on disk is marked, and that file is not lost."""
+    (inbox / "budget report.pdf").touch()
+    state = review(BUDGET)
+
+    state.press("space")
+
+    assert state.files[0].replaces_existing
+    assert state.files[0].plan.keep_backup
+    assert UNICODE_SYMBOLS.attention in selected_line(state)
+
+
+@pytest.mark.parametrize("types_a_name", [False, True])
+def test_unreadable_file_stays_untouched_and_says_why(review, inbox, monkeypatch, types_a_name):
+    """Verify a file deleted while the screen is open never ends the review."""
+    # With a date format and no date in the name, the date comes from the file itself
+    monkeypatch.setenv("NEATFILE_DATE_FORMAT", "%Y-%m-%d")
+    state = review(UNMATCHED)
+    before = state.decisions
+    (inbox / UNMATCHED).unlink()
+
+    if types_a_name:
+        rename(state, "mine.pdf")
+    else:
+        state.press("space")
+
+    assert any("No such file" in line for line in draw(state))
+    state.press("escape")
+    assert state.decisions == before
+
+
+def test_missing_date_format_blocks_only_clean_only(review):
+    """Verify a project with a date format still works when the global settings have none."""
+    state = review(BUDGET, date="2025-01-02")
+    before = state.decisions
+
+    state.press("space")
+    assert state.decisions == before
+    assert any("--date" in line for line in draw(state))
+
+    state.press("escape")
+    choose(state, "work")
+    assert state.files[0].destination.name == "2025-01-02_budget_report.pdf"
+
+
+def test_filtered_file_stays_selected_after_cleaning(review):
+    """Verify the same file stays selected when no name of it matches the filter any more."""
+    state = review(BUDGET, OTHER_BUDGET)
+    state.press("space")
+    # Only the clean name has this text
+    press_all(state, "/", *"report.pdf", "enter")
+
+    state.press("space")
+
+    assert BUDGET in selected_line(state)
+    assert state.plan.files[0].needs_project
+
+
+def test_key_line_says_what_space_and_enter_do(review):
+    """Verify a person can find the key, and is not told that a cleaned file is filed."""
+    state = review(BUDGET, OTHER_BUDGET)
+    assert CLEAN_ONLY_HINT in key_line(state)
+    assert CLEAN_ONLY_HINT not in key_line(review(UNMATCHED, mode=Mode.SORT))
+
+    choose(state, "home")
+    assert FILE_HINT.format(count=1) in key_line(state)
+
+    press_all(state, "down", "space")
+    assert APPLY_HINT.format(count=2) in key_line(state)

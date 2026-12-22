@@ -32,10 +32,13 @@ CHOOSE_PROJECT_KEYS = "⏎ choose  ↑↓ select  type to narrow  esc cancel"
 FILTER_KEYS = "⏎ keep filter  ↑↓ select  esc clear"
 FILE_HINT = "⏎ File {count}"
 RENAME_FILES_HINT = "⏎ Rename {count}"
+APPLY_HINT = "⏎ Apply {count}"
 NOTHING_INCLUDED_HINT = "⏎ Nothing included"
 CHOOSE_FOLDER_HINT = "←→ folder"
 FIND_FOLDER_HINT = "f find folder"
 CHOOSE_PROJECT_HINT = "p project"
+CLEAN_ONLY_HINT = "space clean only"
+RENAME_HINT = "e rename"
 
 
 def has_name_clash(file: ResolvedFile) -> bool:
@@ -89,6 +92,8 @@ def list_keys(
     selected: ResolvedFile | None,
     has_folder_choices: bool,
     can_choose_project: bool,
+    can_clean_only: bool,
+    has_clean_only_changes: bool,
 ) -> str:
     """Name the keys that do something in the list.
 
@@ -99,11 +104,15 @@ def list_keys(
         selected (ResolvedFile | None): The selected file, or None when no file can be changed.
         has_folder_choices (bool): Whether the selected file can go to more than one folder.
         can_choose_project (bool): Whether the run lets a person choose the project of each file.
+        can_clean_only (bool): Whether a file without a project can be cleaned.
+        has_clean_only_changes (bool): Whether Enter also changes files that go to no project.
 
     Returns:
         str: The hints, with two spaces between them.
     """
-    apply_hint = FILE_HINT if sorts else RENAME_FILES_HINT
+    apply_hint = RENAME_FILES_HINT
+    if sorts:
+        apply_hint = APPLY_HINT if has_clean_only_changes else FILE_HINT
     hints = [apply_hint.format(count=change_count) if change_count else NOTHING_INCLUDED_HINT]
     if can_choose_project and selected is not None:
         hints.append(CHOOSE_PROJECT_HINT)
@@ -113,9 +122,11 @@ def list_keys(
         if has_folder_choices:
             hints.append(CHOOSE_FOLDER_HINT)
         hints.append("space skip" if selected.included else "space include")
-        hints.append("e rename")
-        if sorts:
+        hints.append(RENAME_HINT)
+        if selected.plan.project is not None:
             hints.append(FIND_FOLDER_HINT)
+    elif selected is not None and can_clean_only:
+        hints.extend([CLEAN_ONLY_HINT, RENAME_HINT])
     hints.extend(["/ filter", "q quit"])
     return "  ".join(hints)
 

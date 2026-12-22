@@ -26,6 +26,9 @@ from .text_input import TextInput
 
 STAY_HERE_LABEL = "stay here"
 CHOOSE_PROJECT_MESSAGE = "No project, so this file stays as it is. Press p to choose one."
+CHOOSE_PROJECT_OR_CLEAN_MESSAGE = (
+    "No project, so this file stays as it is. Press p to choose one, or Space to clean its name."
+)
 PATH_NOT_FOUND_MESSAGE = "The path was not found"
 UNREADABLE_FILE_MESSAGE = "The file cannot be planned: {reason}"
 UNUSABLE_NAME_MESSAGE = "Type at least one letter or number"
