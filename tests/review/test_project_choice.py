@@ -3,11 +3,12 @@
 import pytest
 
 from neatfile.config import RunOptions, load_settings
+from neatfile.constants import Mode
 from neatfile.features import build_unassigned_plan
 from neatfile.models import LeftReason
 from neatfile.review import ReviewState, ScreenOutcome
-from neatfile.review.project_picker import NO_PROJECT_LABEL
-from neatfile.review.review_labels import CHOOSE_PROJECT_HINT
+from neatfile.review.project_picker import CLEAN_ONLY_LABEL, NO_PROJECT_LABEL
+from neatfile.review.review_labels import CHOOSE_PROJECT_HINT, NO_CHANGE_LABEL
 from neatfile.views.text import UNICODE_SYMBOLS
 from tests.conftest import HOME_SETTINGS
 from tests.review.conftest import draw, erase_all, key_line, press_all, selected_line, type_text
@@ -22,13 +23,22 @@ UNMATCHED = "zzz qqq.pdf"
 def review(inbox, write_projects, open_catalog):
     """Return a function that opens a review of files without a project."""
 
-    def _review(*names: str, sections: tuple[str, ...] = (), has_catalog=True) -> ReviewState:
+    def _review(
+        *names: str,
+        sections: tuple[str, ...] = (),
+        has_catalog: bool = True,
+        mode: Mode = Mode.PROCESS,
+        date: str | None = None,
+    ) -> ReviewState:
         for name in names:
             (inbox / name).touch()
         write_projects(*sections)
-        options = RunOptions(files=tuple(inbox / name for name in names))
-        plan = build_unassigned_plan(config=load_settings().config, options=options, cleans=True)
-        return ReviewState(plan, catalog=open_catalog(options=options) if has_catalog else None)
+        options = RunOptions(files=tuple(inbox / name for name in names), date=date)
+        plan = build_unassigned_plan(
+            config=load_settings().config, options=options, cleans=mode.cleans
+        )
+        catalog = open_catalog(options=options, mode=mode) if has_catalog else None
+        return ReviewState(plan, catalog=catalog)
 
     return _review
 
@@ -357,3 +367,57 @@ def test_problem_of_a_project_fits_on_the_smallest_screen(review, tmp_path, rend
 
     pane = "".join(line.strip("│ ") for line in draw(state, width=60, height=16))
     assert "Fix path" in pane
+
+
+def test_clean_only_renames_the_file_in_its_folder(review, inbox):
+    """Verify a file without a project gets the global settings and is not moved."""
+    state = review(BUDGET, OTHER_BUDGET)
+
+    choose(state, CLEAN_ONLY_LABEL)
+
+    assert state.files[0].destination == inbox / "budget report.pdf"
+    assert not state.files[1].changes
+    assert CLEAN_ONLY_LABEL in selected_line(state)
+    assert state.press("enter") is ScreenOutcome.APPLY
+
+
+def test_picker_starts_on_clean_only_after_it_was_chosen(review):
+    """Verify cleaning the next file from the list takes two keys."""
+    state = review(BUDGET, OTHER_BUDGET)
+    choose(state, CLEAN_ONLY_LABEL)
+
+    press_all(state, "down", "p", "enter")
+
+    assert [file.plan.is_clean_only for file in state.files] == [True, True]
+
+
+def test_clean_only_replaces_the_project(review, inbox):
+    """Verify nothing of the earlier project stays, neither its folder nor its name."""
+    state = review(BUDGET)
+    choose(state, "home")
+
+    choose(state, CLEAN_ONLY_LABEL)
+
+    assert state.files[0].destination == inbox / "budget report.pdf"
+
+
+def test_clean_only_keeps_a_typed_name(review, inbox):
+    """Verify a typed name stays when the file leaves its project."""
+    state = review(BUDGET)
+    choose(state, "home")
+    rename(state, "mine.pdf")
+
+    choose(state, CLEAN_ONLY_LABEL)
+
+    assert state.files[0].destination == inbox / "mine.pdf"
+
+
+def test_clean_only_file_with_a_clean_name_says_so(review):
+    """Verify a person sees why the file they chose does not change."""
+    state = review(UNMATCHED)
+
+    choose(state, CLEAN_ONLY_LABEL)
+
+    assert CLEAN_ONLY_LABEL in selected_line(state)
+    assert NO_CHANGE_LABEL in selected_line(state)
+    assert state.press("enter") is None

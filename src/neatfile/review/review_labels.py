@@ -8,7 +8,7 @@ from neatfile.views.result_trees import count_files, folder_label
 from neatfile.views.results import reason_lines
 
 from .file_list import ListRow
-from .project_picker import NO_PROJECT_LABEL
+from .project_picker import CLEAN_ONLY_LABEL, NO_PROJECT_LABEL
 
 WORTH_A_LOOK_GROUP = "Worth a look"
 READY_GROUP = "Ready"
@@ -191,7 +191,10 @@ class ReviewLabels:
         project = ""
         if self._names_projects:
             needs_attention = file.included and bool(reason_lines(file))
-            project = file.plan.project.name if file.plan.project is not None else ""
+            if file.plan.project is not None:
+                project = file.plan.project.name
+            elif file.plan.is_clean_only:
+                project = CLEAN_ONLY_LABEL
         return ListRow(
             index=index,
             group=group,
