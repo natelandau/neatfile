@@ -152,6 +152,13 @@ class ReviewState:
         """Return the decision for every file of the plan, in plan order."""
         return tuple(self._decisions)
 
+    @property
+    def choices(self) -> Mapping[Path, FileChoices]:
+        """Return what a person chose for each file, by its current path."""
+        return {
+            plan.source: choices for plan, choices in zip(self._plans, self._choices, strict=True)
+        }
+
     def press(self, key: str) -> ScreenOutcome | None:
         """Change the state for one key.
 
@@ -358,7 +365,8 @@ class ReviewState:
                 option: self._planner.setting_source(option.value, choices=choices)
                 for option in FileOption
             },
-            is_cleaned=self._gets_clean_name(index),
+            # A changed case replaces a typed name, so such a name does not take its effect away
+            is_cleaned=self._planner.cleans(index, choices),
             has_project=choices.project_name is not None,
         )
 

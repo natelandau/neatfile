@@ -77,7 +77,7 @@ class FileSettings:
         changed (ChangedSettings): The settings a person changed.
         sources (Mapping[FileOption, SettingSource | None]): Where each value comes from, or None
             for a changed one.
-        is_cleaned (bool): Whether the file gets a clean name.
+        is_cleaned (bool): Whether the file gets a clean name, unless a person typed one.
         has_project (bool): Whether the file is matched to the folders of a project.
     """
 

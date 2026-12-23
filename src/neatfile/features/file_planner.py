@@ -5,7 +5,13 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from neatfile.config import ADD_DATE_FORMAT_HELP, date_format_problem
+from neatfile.config import (
+    ADD_DATE_FORMAT_HELP,
+    UNREADABLE_DATE_MESSAGE,
+    WRITABLE_DATE_FORMAT,
+    date_format_problem,
+    write_sample_date,
+)
 from neatfile.constants import Mode
 from neatfile.models import (
     DateSource,
@@ -16,8 +22,14 @@ from neatfile.models import (
     PlannedChange,
 )
 from neatfile.projects import UnusableSettingsError
+from neatfile.utils.strings import byte_length
 
-from .cleaning import DEFAULT_DATE_FORMAT, parse_date_option, written_date
+from .cleaning import (
+    DEFAULT_DATE_FORMAT,
+    MAX_FILENAME_BYTES,
+    parse_date_option,
+    written_date,
+)
 from .date_options import DateOption, list_date_options
 from .planning import (
     NameRules,
@@ -38,6 +50,13 @@ if TYPE_CHECKING:
     from neatfile.models import FilePlan
 
     from .project_catalog import ProjectCatalog, ProjectListing
+
+
+UNWRITABLE_DATE_FORMAT_MESSAGE = f"The date format must be {WRITABLE_DATE_FORMAT}."
+LONG_DATE_FORMAT_MESSAGE = "This date format is too long for a filename."
+TYPE_DATE_FORMAT_HELP = "Type one, such as %Y-%m-%d"
+# Half of a name stays free for its words
+_MAX_DATE_BYTES = MAX_FILENAME_BYTES // 2
 
 
 class FilePlanner:
@@ -254,6 +273,7 @@ class FilePlanner:
         """
         # Planning often needs only the name, which says nothing about a file that is gone
         self._sources[index].lstat()
+        self._refuse_unusable_date_format(choices.settings.date_format)
         match = self._match(index, choices)
         if choices.settings.overwrite_existing is not None:
             match = replace(match, keep_backup=not choices.settings.overwrite_existing)
@@ -325,9 +345,8 @@ class FilePlanner:
         """Return the plan of an untouched file, offering the name its changed settings give."""
         if not self._mode.cleans or not choices.settings.changes_names:
             return match
-        problem = date_format_problem(config=self.config_for(choices), options=self._options)
         # A date format that a person just made unusable is refused below instead
-        if problem is not None and choices.settings.date_format is None:
+        if choices.settings.date_format is None and self._date_option_problem(choices):
             return match
         cleaned = self._with_name(match, replace(choices, cleans=True))
         return replace(match, suggested_name=cleaned.name)
@@ -399,10 +418,30 @@ class FilePlanner:
             override_date=command_date if changes_date else None,
         )
 
+    @staticmethod
+    def _refuse_unusable_date_format(date_format: str | None) -> None:
+        """Refuse a format that a person typed for one file when it cannot be part of a name."""
+        if not date_format:
+            return
+        try:
+            sample = write_sample_date(date_format)
+        except ValueError as error:
+            raise UnusableSettingsError(UNWRITABLE_DATE_FORMAT_MESSAGE) from error
+        if byte_length(sample) > _MAX_DATE_BYTES:
+            raise UnusableSettingsError(LONG_DATE_FORMAT_MESSAGE)
+
     def _require_date_format(self, choices: FileChoices) -> None:
         """Refuse a date option that would do nothing."""
-        if not self._mode.cleans:
-            return
+        if self._mode.cleans and (problem := self._date_option_problem(choices)):
+            raise UnusableSettingsError(*problem)
+
+    def _date_option_problem(self, choices: FileChoices) -> tuple[str, ...]:
+        """Say why a date option does nothing with the settings of a file, then what to do about it."""
         problem = date_format_problem(config=self.config_for(choices), options=self._options)
         if problem is not None:
-            raise UnusableSettingsError(problem, ADD_DATE_FORMAT_HELP)
+            is_typed = choices.settings.date_format is not None
+            return problem, TYPE_DATE_FORMAT_HELP if is_typed else ADD_DATE_FORMAT_HELP
+        # Only some date formats make a short run of digits, such as 051224, read as a date
+        if self._options.date is not None and self._command_date(choices) is None:
+            return (UNREADABLE_DATE_MESSAGE.format(date=self._options.date),)
+        return ()

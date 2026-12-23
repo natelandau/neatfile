@@ -256,6 +256,16 @@ def test_option_without_an_effect_says_so(review):
         assert note not in with_effect[place]
 
 
+def test_case_has_an_effect_on_a_typed_name(review):
+    """Verify the panel does not say that the case does nothing when it replaces a typed name."""
+    state = review(NAME, project_name="work")
+    rename(state, "my own.pdf")
+
+    state.press("o")
+
+    assert NAME_NOT_CLEANED_NOTE not in details(state)
+
+
 def test_failed_download_shows_in_the_panel(review, mocker):
     """Verify a person learns why new words cannot be used, and the file keeps its folders."""
     state = review(NAME, project_name="work")

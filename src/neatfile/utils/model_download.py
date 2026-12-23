@@ -55,7 +55,7 @@ OFFLINE_MODE_CAUSE = "HF_HUB_OFFLINE turns off downloads"
 SERVER_ERROR_CAUSE = "the server answered with error {status}"
 CLEAN_WORKS_HELP = "neatfile clean works without it."
 _RETRY_WITH_COMMAND = "run the same command again"
-_RETRY_ON_SCREEN = "choose the project again"
+_RETRY_ON_SCREEN = "try again"
 _BYTES_PER_MEGABYTE = 1_000_000
 # Small enough that the shown megabytes keep moving on a slow connection
 _CHUNK_BYTES = 256 * 1024

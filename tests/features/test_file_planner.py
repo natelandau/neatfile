@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from datefind import FoundDate
 
-from neatfile.config import RunOptions, load_settings
+from neatfile.config import ConfigError, RunOptions, load_settings
 from neatfile.constants import Mode, Separator, TransformCase
 from neatfile.features import FilePlanner, build_run_plan, build_unassigned_plan
 from neatfile.features.cleaning import clean_name, parse_date_option
@@ -337,6 +337,38 @@ def test_empty_date_format_is_refused_with_a_date_option(open_planner, project_n
         planner.plan(
             0, FileChoices(project_name=project_name, settings=ChangedSettings(date_format=""))
         )
+
+
+def test_date_format_that_leaves_no_room_for_words_is_refused(open_planner, capsys):
+    """Verify a person hears why a long date format is not used, instead of keeping the old name."""
+    planner = open_planner(NAME)
+
+    with pytest.raises(UnusableSettingsError):
+        planner.plan(0, FileChoices(cleans=True, settings=ChangedSettings(date_format="%Y" * 60)))
+
+    assert capsys.readouterr().err == ""
+
+
+def test_date_format_that_the_system_cannot_write_is_refused(open_planner, mocker):
+    """Verify a format such as `%Q` on Windows is reported and never stops the program."""
+    planner = open_planner(NAME)
+    sample = mocker.patch("neatfile.config._SAMPLE_DATE", autospec=True)
+    sample.strftime.side_effect = ValueError("Invalid format string")
+
+    with pytest.raises(UnusableSettingsError):
+        planner.plan(0, FileChoices(cleans=True, settings=ChangedSettings(date_format="%Q")))
+    with pytest.raises(ConfigError, match="date_format"):
+        load_settings(cli_overrides={"date_format": "%Q"})
+
+
+def test_date_format_that_cannot_read_the_date_option_is_refused(open_planner):
+    """Verify `--date` stays in effect when only the old date format could read its digits."""
+    planner = open_planner(NAME, date="051224")
+    choices = FileChoices(cleans=True, settings=ChangedSettings(date_format="%m%d%y"))
+    assert planner.plan(0, choices).decision.name == "051224_Budget_report.pdf"
+
+    with pytest.raises(UnusableSettingsError, match="051224"):
+        planner.plan(0, replace(choices, settings=ChangedSettings(date_format="%Y-%m-%d")))
 
 
 def test_date_format_of_one_file_makes_the_date_option_usable(open_planner):

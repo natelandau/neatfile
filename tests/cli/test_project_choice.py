@@ -5,6 +5,7 @@ import pytest
 
 from neatfile.cli import NO_PROJECT_MESSAGE
 from neatfile.features import journal_path, read_journal
+from neatfile.views.results import PERSON_SOURCE
 from tests.cli.conftest import run_cli, without_whitespace
 
 CHOOSE_HOME = ("p", *"home", "enter")
@@ -236,3 +237,14 @@ def test_detail_names_each_files_own_project(files, press_on_screen, capsys):
 
     shown = capsys.readouterr().out
     assert shown.count("from project home") == shown.count("from project work") == 1
+
+
+@pytest.mark.parametrize("args", [(), ("--date-only", "-f", "%Y")], ids=["cleaned", "date-only"])
+def test_detail_names_a_case_changed_for_one_file(files, press_on_screen, capsys, args):
+    """Verify `-v` explains a name with the case that a person chose for that file alone."""
+    clean = ("c",) if args else ()
+    press_on_screen(*CHOOSE_HOME, *clean, "o", "right", "escape", "enter")
+
+    run("process", "-v", *args, *files)
+
+    assert f"upper, from {PERSON_SOURCE}" in capsys.readouterr().out

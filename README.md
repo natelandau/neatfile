@@ -310,13 +310,13 @@ Press `o` to change the options of one file. The other files keep their options,
   ↑↓ select  ←→ change  ⏎ type  r default  esc close
 ```
 
-Each line shows the value of an option and its source: the default of neatfile, your settings, a project, or the command. `changed` marks a value that you changed for this file.
+Each line shows the value of an option and its source: the default of neatfile, your settings, a project, an environment variable, or the command. `changed` marks a value that you changed for this file.
 
 | Option | Same as | How to change it |
 | --- | --- | --- |
 | Case | `--case` | Left, Right |
 | Separator | `--separator` | Left, Right |
-| Date format | `--date-format` | Press Enter, type the format, and press Enter. If you leave it empty, the file gets no date |
+| Date format | `--date-format` | Press Enter, type the format, and press Enter. If you leave it empty, the file gets only a date that you choose with `d` |
 | Match words | `--term` | Press Enter, type words with spaces between them, and press Enter |
 | Backup | `--overwrite` | Left, Right |
 

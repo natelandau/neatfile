@@ -53,6 +53,7 @@ LEFT_REASON_MESSAGES: dict[LeftReason, str] = {
     LeftReason.FOLDERS_TIED: "{count} folders match equally",
     LeftReason.NO_PROJECT: "you chose no project",
 }
+PERSON_SOURCE = "your choice"
 NUMBERED_MESSAGE = "numbered, because {name} is taken"
 DATE_SOURCE_MESSAGES: dict[DateSource, str] = {
     DateSource.NAME: "the name",
@@ -62,7 +63,7 @@ DATE_SOURCE_MESSAGES: dict[DateSource, str] = {
     DateSource.DOCUMENT: "the document",
     DateSource.CREATED: "the file's creation time",
     DateSource.MODIFIED: "the file's last change",
-    DateSource.PERSON: "your choice",
+    DateSource.PERSON: PERSON_SOURCE,
 }
 
 # Old names shorter than this tell the reader too little, so they get their own line

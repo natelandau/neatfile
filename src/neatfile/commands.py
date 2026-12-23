@@ -1,6 +1,6 @@
 """Execute CLI commands."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack, nullcontext
 from datetime import datetime
 from pathlib import Path
@@ -34,13 +34,13 @@ from neatfile.features import (
     starting_decisions,
     trim_journal,
 )
-from neatfile.models import FilePlan, Project, ResolvedFile, RunPlan, RunResult
+from neatfile.models import FileChoices, FilePlan, Project, ResolvedFile, RunPlan, RunResult
 from neatfile.utils.interrupts import InterruptFlag, stop_between_files
 from neatfile.utils.paths import display_path, shorten_home
 from neatfile.utils.text import display_text
 from neatfile.views.messages import print_error
 from neatfile.views.result_trees import ReportKind
-from neatfile.views.results import ChangeExplainer, print_result
+from neatfile.views.results import PERSON_SOURCE, ChangeExplainer, print_result
 from neatfile.views.script import write_script_lines
 from neatfile.views.terminal import (
     ReviewMethod,
@@ -170,19 +170,25 @@ def _stop_when_nothing_was_found(plan: RunPlan, *, mode: Mode, options: RunOptio
     raise cappa.Exit(code=1)
 
 
-def _explain_changes(settings: Settings, options: RunOptions) -> ChangeExplainer:
+def _explain_changes(
+    choices: FileChoices, *, planner: FilePlanner, options: RunOptions
+) -> ChangeExplainer:
     """Describe the case setting in the words the user would use for where it came from.
 
     Args:
-        settings (Settings): The settings for this run.
+        choices (FileChoices): What a person chose for the file.
+        planner (FilePlanner): Knows the settings that apply to the file.
         options (RunOptions): The CLI-only values for this run.
 
     Returns:
         ChangeExplainer: The case names get and where that choice was made.
     """
-    if options.date_only:
+    if options.date_only and not choices.cleans:
         return ChangeExplainer(case="unchanged", case_source="--date-only")
-    origin = settings.origins["transform_case"][0]
+    case = planner.config_for(choices).transform_case.value
+    origin = planner.setting_source("transform_case", choices=choices)
+    if origin is None:
+        return ChangeExplainer(case=case, case_source=PERSON_SOURCE)
     file_descriptions = {
         str(constants.USER_CONFIG_PATH): "your settings",
         str(constants.DEFAULT_CONFIG_PATH): "the default settings",
@@ -195,19 +201,27 @@ def _explain_changes(settings: Settings, options: RunOptions) -> ChangeExplainer
         case_source = file_descriptions.get(origin.name, origin.name)
     else:
         case_source = origin.name
-    return ChangeExplainer(case=settings.config.transform_case.value, case_source=case_source)
+    return ChangeExplainer(case=case, case_source=case_source)
 
 
-def _explain_by_project(
-    plan: RunPlan, *, planner: FilePlanner, options: RunOptions
+def _explain_each_file(
+    plan: RunPlan,
+    *,
+    planner: FilePlanner,
+    options: RunOptions,
+    choices: Mapping[Path, FileChoices],
 ) -> Callable[[FilePlan], ChangeExplainer] | None:
-    """Return what explains a file's name with the settings that apply to it, or None if nobody asked."""
+    """Return what explains a file's name with the settings that apply to it, or None if nobody asked.
+
+    `choices` holds what a person chose for each file by its current path, and is empty for a run
+    without a review screen.
+    """
     if not plan.cleans or pp.get_default().verbosity < 1:
         return None
 
     def explain(file: FilePlan) -> ChangeExplainer:
-        project_name = None if file.project is None else file.project.name
-        return _explain_changes(planner.settings_for(project_name), options)
+        file_choices = choices.get(file.source, planner.starting_choices(file))
+        return _explain_changes(file_choices, planner=planner, options=options)
 
     return explain
 
@@ -352,6 +366,7 @@ def _run_files(
         catalog=catalog, settings=settings, options=options, mode=mode, plans=plan.files
     )
 
+    choices: Mapping[Path, FileChoices] = {}
     has_changes = any(file.changes for file in files)
     needs_approval = has_changes or any(not file.included or file.plan.tied_count for file in files)
     # Only a script, whose output is not a terminal, changes files without being asked
@@ -364,14 +379,14 @@ def _run_files(
 
         state = ReviewState(plan, planner=planner)
         approve_on_screen(state)
-        plan, files = state.plan, state.files
+        plan, files, choices = state.plan, state.files, state.choices
     elif review is ReviewMethod.QUESTION and has_changes:
         print_result(
             planned_result(files, not_found=plan.not_found),
             plan=plan,
             console=pp.console(),
             kind=ReportKind.PREVIEW,
-            explain=_explain_by_project(plan, planner=planner, options=options),
+            explain=_explain_each_file(plan, planner=planner, options=options, choices=choices),
         )
         if not ask_whether_to_apply():
             pp.info(CLOSED_WITHOUT_CHANGES_MESSAGE)
@@ -402,7 +417,7 @@ def _run_files(
             plan=plan,
             console=pp.console(),
             kind=ReportKind.DRY_RUN if options.dry_run else ReportKind.DONE,
-            explain=_explain_by_project(plan, planner=planner, options=options),
+            explain=_explain_each_file(plan, planner=planner, options=options, choices=choices),
             show_changed=is_terminal,
             planning_flags=options.planning_flags,
         )
