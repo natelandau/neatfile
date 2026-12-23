@@ -10,8 +10,9 @@ from cappa.base import invoke
 from nclutils import pp
 
 from neatfile.cli import NeatFile, configure_output
-from neatfile.commands import NO_FILES_MESSAGE
+from neatfile.commands import NO_FILES_MESSAGE, VERBOSE_HINT
 from neatfile.features import find_processable_files
+from neatfile.features.identify_files import SYMLINK_SKIPPED_MESSAGE
 
 
 @pytest.fixture
@@ -95,7 +96,7 @@ def test_dont_find_symlink(mock_files, capsys, debug):
 
     # Then: Warning is shown and no files are found
     _, stderr = capsys.readouterr()
-    assert "Symlink: `file3.txt`" in stderr
+    assert SYMLINK_SKIPPED_MESSAGE.format(path="file3.txt") in stderr
     assert NO_FILES_MESSAGE.format(command="clean", searched="file3.txt") in stderr
 
 
@@ -214,8 +215,7 @@ def test_dont_descend_symlinked_directory(mock_files, default_config, capsys, de
     pp.configure(verbosity=1)
     files = find_processable_files([mock_files / "two"], config=default_config, max_depth=3).files
     _, stderr = capsys.readouterr()
-    assert "Symlink: `" in stderr
-    assert "linked_dir" in stderr
+    assert SYMLINK_SKIPPED_MESSAGE.format(path="two/linked_dir") in stderr
     assert not any("linked_dir" in str(f) for f in files)
     assert len(files) == 4
 
@@ -232,3 +232,35 @@ def test_hard_links_of_one_file_are_each_found(tmp_path, default_config):
     found = find_processable_files([tmp_path, through_parent], config=default_config, max_depth=1)
 
     assert found.files == (first, second)
+
+
+def test_named_link_to_a_folder_is_searched(tmp_path, default_config):
+    """Verify a linked folder named on the command line is entered, and links inside it are not."""
+    folder = tmp_path / "real"
+    (folder / "sub").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    for file in (folder / "a.txt", folder / "sub" / "b.txt", outside / "c.txt"):
+        file.touch()
+    (folder / "linked_dir").symlink_to(outside)
+    (folder / "linked_file.txt").symlink_to(outside / "c.txt")
+    link = tmp_path / "link"
+    link.symlink_to(folder)
+
+    found = find_processable_files([link], config=default_config, max_depth=5)
+
+    assert found.files == (link / "a.txt", link / "sub" / "b.txt")
+    assert found.sources == (folder.resolve() / "a.txt", folder.resolve() / "sub" / "b.txt")
+    assert found.ignored_count == 2
+
+
+@pytest.mark.parametrize("flags", [[], ["-v"]], ids=["quiet", "verbose"])
+def test_hint_about_verbose_output_only_when_it_helps(tmp_path, capsys, flags):
+    """Verify the error suggests -v only to a person who did not pass it."""
+    dotfile = tmp_path / ".dotfile"
+    dotfile.touch()
+
+    with pytest.raises(cappa.Exit):
+        invoke(obj=NeatFile, argv=["clean", *flags, str(dotfile)], deps=[configure_output])
+
+    assert (VERBOSE_HINT in capsys.readouterr().err) is not bool(flags)
