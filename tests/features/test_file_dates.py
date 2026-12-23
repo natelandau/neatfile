@@ -276,21 +276,23 @@ def test_fallback_file_date_source(
 
 
 @pytest.mark.parametrize(
-    ("name", "content", "expected"),
+    ("name", "content", "metadata_sources"),
     [
-        (
-            "a.pdf",
-            pdf_with_creation_date("D:20240102030405Z"),
-            [DateSource.PDF, DateSource.CREATED, DateSource.MODIFIED],
-        ),
-        ("a.txt", b"text", [DateSource.CREATED, DateSource.MODIFIED]),
+        ("a.pdf", pdf_with_creation_date("D:20240102030405Z"), [DateSource.PDF]),
+        ("a.txt", b"text", []),
     ],
 )
 def test_read_file_dates_lists_every_source(
-    tmp_path: Path, name: str, content: bytes, expected: list[DateSource]
+    tmp_path: Path, name: str, content: bytes, metadata_sources: list[DateSource]
 ) -> None:
     """Verify every date a file holds can be offered, the most reliable first."""
     path = tmp_path / name
     path.write_bytes(content)
 
-    assert [found.source for found in read_file_dates(path, tz=TZ)] == expected
+    # Linux reports no birth time
+    created = DateSource.CREATED if hasattr(path.stat(), "st_birthtime") else DateSource.MODIFIED
+    assert [found.source for found in read_file_dates(path, tz=TZ)] == [
+        *metadata_sources,
+        created,
+        DateSource.MODIFIED,
+    ]
