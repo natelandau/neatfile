@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING
 from neatfile.config import ADD_DATE_FORMAT_HELP, date_format_problem
 from neatfile.constants import Mode
 from neatfile.models import (
-    ChangedSettings,
     DateSource,
     Decision,
     FileChoices,
@@ -256,6 +255,8 @@ class FilePlanner:
         # Planning often needs only the name, which says nothing about a file that is gone
         self._sources[index].lstat()
         match = self._match(index, choices)
+        if choices.settings.overwrite_existing is not None:
+            match = replace(match, keep_backup=not choices.settings.overwrite_existing)
         waits = match.needs_project or match.needs_folder
         if waits and self._mode is not Mode.CLEAN and not choices.asks_for_a_change:
             plan = self._with_offered_name(match, choices)
@@ -322,18 +323,14 @@ class FilePlanner:
 
     def _with_offered_name(self, match: FilePlan, choices: FileChoices) -> FilePlan:
         """Return the plan of an untouched file, offering the name its changed settings give."""
-        if choices.settings == ChangedSettings():
+        if not self._mode.cleans or not choices.settings.changes_names:
             return match
-        config = self.config_for(choices)
-        plan = replace(match, keep_backup=not config.overwrite_existing)
-        if not self._mode.cleans:
-            return plan
-        if date_format_problem(config=config, options=self._options) is not None:
-            if choices.settings.date_format is not None:
-                self._require_date_format(choices)
-            return replace(plan, suggested_name="")
+        problem = date_format_problem(config=self.config_for(choices), options=self._options)
+        # A date format that a person just made unusable is refused below instead
+        if problem is not None and choices.settings.date_format is None:
+            return match
         cleaned = self._with_name(match, replace(choices, cleans=True))
-        return replace(plan, suggested_name=cleaned.name)
+        return replace(match, suggested_name=cleaned.name)
 
     def _with_name(self, match: FilePlan, choices: FileChoices) -> FilePlan:
         """Return a plan with the name that the choices give."""
@@ -348,22 +345,21 @@ class FilePlanner:
             name = choices.typed_name
             rules = replace(rules, cleans=False, keeps_extension=True)
         # The run planned the match with its own rules, unless it left the file untouched
-        config = self.config_for(choices)
-        plan = replace(match, keep_backup=not config.overwrite_existing)
+        plan = match
         if (
             rules != run_rules
             or match.needs_project
             or name != match.source.name
-            or choices.settings != ChangedSettings()
+            or choices.settings.changes_names
         ):
             planned = plan_name(
                 match.source,
                 name=name,
-                config=config,
+                config=self.config_for(choices),
                 rules=rules,
             )
             plan = replace(
-                plan,
+                match,
                 name=planned.name,
                 separator=planned.separator,
                 date=planned.date,

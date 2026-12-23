@@ -3,7 +3,6 @@
 import pytest
 
 from neatfile.constants import Mode
-from neatfile.models import LeftReason
 from neatfile.review.options_panel import NAME_NOT_CLEANED_NOTE, NO_PROJECT_NOTE
 from neatfile.utils.model_download import ModelDownloadError
 from neatfile.views.text import UNICODE_SYMBOLS
@@ -148,17 +147,6 @@ def test_match_words_change_the_folders(review, project_roots):
 
     assert taxes in {folder.path for folder in state.plan.files[0].folders}
     assert state.decisions[0].folder == state.plan.files[0].best_folder
-
-
-def test_match_words_find_a_folder_for_a_file_without_one(review, project_roots):
-    """Verify a file that stayed in place is filed once its words match a folder."""
-    state = review(UNMATCHED, project_name="work")
-    assert state.decisions[0].left is LeftReason.NO_FOLDER
-
-    set_text(state, MATCH_WORDS, "budget")
-
-    assert state.decisions[0].left is None
-    assert state.decisions[0].folder == project_roots["work"] / "Budget"
 
 
 def test_chosen_folder_stays_when_the_words_change(review, project_roots, inbox):

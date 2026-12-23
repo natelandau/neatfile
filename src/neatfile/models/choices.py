@@ -46,6 +46,16 @@ class ChangedSettings:
     user_terms: tuple[str, ...] | None = None
     overwrite_existing: bool | None = None
 
+    @property
+    def for_names(self) -> tuple[TransformCase | None, Separator | None, str | None]:
+        """Return the settings that decide a file's name, to see whether a change affects it."""
+        return self.transform_case, self.separator, self.date_format
+
+    @property
+    def changes_names(self) -> bool:
+        """Report whether a person changed a setting that decides a file's name."""
+        return any(setting is not None for setting in self.for_names)
+
     def apply_to(self, config: Config) -> Config:
         """Return settings with the changed ones replaced, like flags on the command line.
 

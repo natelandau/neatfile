@@ -226,17 +226,16 @@ class ReviewState:
         match key:
             case "c":
                 self._problem = self._toggle_cleaning(index)
-            case "d" | "p" | "o":
-                self._problem = self._open_choices(key, index=index)
+            case "d":
+                self._problem = self._open_date_picker(index)
+            case "p" if self._planner.listings:
+                self._open_picker(index)
+            case "o":
+                self._problem = self._open_options(index)
             case "space" if not is_untouched(self._decisions[index]):
                 self._skip_or_include(index)
             case "left" | "right":
-                step = 1 if key == "right" else -1
-                last_place = len(self._folder_paths(index)) - 1
-                place = min(max(self._folder_places[index] + step, 0), last_place)
-                # At either end there is no other folder to choose, so a skipped file stays skipped
-                if place != self._folder_places[index]:
-                    self._problem = self._choose_folder(index, place=place)
+                self._problem = self._step_folder(index, step=1 if key == "right" else -1)
             case "e":
                 name = self._offered_name(index)
                 self._mode = _Renaming(TextInput(text=name, cursor=len(split_extension(name)[0])))
@@ -281,16 +280,6 @@ class ReviewState:
                 self._mode = None
                 # Taking a project away says nothing about the next file
                 self._last_project = choice.name or self._last_project
-
-    def _open_choices(self, key: str, *, index: int) -> str | None:
-        """Open the dates, projects, or options of a file, or say why that is not possible."""
-        if key == "d":
-            return self._open_date_picker(index)
-        if key == "o":
-            return self._open_options(index)
-        if self._planner.listings:
-            self._open_picker(index)
-        return None
 
     def _open_date_picker(self, index: int) -> str | None:
         """List the dates of a file, or say why they cannot be read."""
@@ -415,29 +404,15 @@ class ReviewState:
         if settings == previous.settings:
             return None
         choices = replace(previous, settings=settings, is_skipped=False)
-        if settings.user_terms != previous.settings.user_terms:
-            return self._match_again(index, choices)
-        if settings.overwrite_existing != previous.settings.overwrite_existing:
-            return self._change(index, choices)
-        return self._replace_typed_name(index, choices)
-
-    def _match_again(self, index: int, choices: FileChoices) -> str | None:
-        """Match a file to folders by other words, and keep the folder a person chose."""
+        if settings.for_names != previous.settings.for_names:
+            return self._replace_typed_name(index, choices)
         problem = self._change(index, choices)
-        if problem is not None:
-            return problem
-        if choices.folder is None:
+        if problem is None and settings.user_terms != previous.settings.user_terms:
+            if choices.folder is not None:
+                # Other words can move the chosen folder in the list, or match it no more
+                return self._pick_folder(index, choices.folder)
             self._folder_places[index] = 0
-            return None
-        paths = self._folder_paths(index)
-        if choices.folder not in paths:
-            # Without this, the chosen folder could not be selected again
-            self._choices[index] = replace(
-                choices, found_folders=(*choices.found_folders, choices.folder)
-            )
-            paths = self._folder_paths(index)
-        self._folder_places[index] = paths.index(choices.folder)
-        return None
+        return problem
 
     def _rename(self, index: int, *, text: str, name: str) -> str | None:
         """Give a file the name a person accepted, or say why that is not possible.
@@ -493,6 +468,15 @@ class ReviewState:
         self._choices[index] = replace(self._choices[index], is_skipped=is_skipped)
         left = LeftReason.SKIPPED if is_skipped else None
         self._decide(index, replace(self._decisions[index], left=left))
+
+    def _step_folder(self, index: int, *, step: int) -> str | None:
+        """Send a file to the next or previous one of its folder choices."""
+        last_place = len(self._folder_paths(index)) - 1
+        place = min(max(self._folder_places[index] + step, 0), last_place)
+        # At either end there is no other folder to choose, so a skipped file stays skipped
+        if place == self._folder_places[index]:
+            return None
+        return self._choose_folder(index, place=place)
 
     def _choose_folder(self, index: int, *, place: int) -> str | None:
         """Send a file to one of its folder choices, and include it."""

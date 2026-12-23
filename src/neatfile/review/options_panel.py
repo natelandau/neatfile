@@ -3,8 +3,8 @@
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import Enum
-from pathlib import Path
 
+from rich.cells import cell_len
 from rich.console import Console, ConsoleOptions, RenderResult
 from rich.segment import SegmentLines
 from rich.text import Text
@@ -13,8 +13,10 @@ from neatfile.config import Config, SettingSource, SourceKind
 from neatfile.constants import Separator, TransformCase
 from neatfile.models import ChangedSettings
 from neatfile.utils.text import display_text
+from neatfile.views.settings import name_source
 from neatfile.views.text import (
     Symbols,
+    pad_cells,
     problem_text,
     shorten_around,
     shorten_middle,
@@ -30,8 +32,7 @@ KEEP_BACKUP_LABEL = "keep one"
 CHANGED_SOURCE = "changed"
 DEFAULT_SOURCE = "default"
 COMMAND_SOURCE = "from the command"
-ENVIRONMENT_SOURCE = "from {name}"
-PROJECT_SOURCE = "from project {name}"
+NAMED_SOURCE = "from {name}"
 SETTINGS_SOURCE = "from your settings"
 NAME_NOT_CLEANED_NOTE = "no effect without cleaning"
 NO_PROJECT_NOTE = "no effect without a project"
@@ -123,22 +124,18 @@ class FileSettings:
             option (FileOption): The option.
 
         Returns:
-            str: The source. Not safe to print.
+            str: The source, safe to print.
         """
         source = self.sources[option]
         if source is None:
             return CHANGED_SOURCE
-        if source.project_name is not None:
-            return PROJECT_SOURCE.format(name=source.project_name)
         if source.is_package_default:
             return DEFAULT_SOURCE
-        match source.kind:
-            case SourceKind.COMMAND_LINE:
-                return COMMAND_SOURCE
-            case SourceKind.ENVIRONMENT:
-                return ENVIRONMENT_SOURCE.format(name=Path(source.name).name)
-            case SourceKind.FILE:
-                return SETTINGS_SOURCE
+        if source.kind is SourceKind.COMMAND_LINE:
+            return COMMAND_SOURCE
+        if source.kind is SourceKind.FILE and source.project_name is None:
+            return SETTINGS_SOURCE
+        return NAMED_SOURCE.format(name=name_source(source))
 
     def note(self, option: FileOption) -> str:
         """Say why an option does nothing for the file now.
@@ -205,7 +202,7 @@ class OptionsPanel:
             return True
         if key == "escape":
             return False
-        option = _OPTIONS[self._place]
+        option = self._selected
         if (step := list_step(key, page=len(_OPTIONS))) is not None:
             self._place = max(min(self._place + step, len(_OPTIONS) - 1), 0)
         elif key == "r":
@@ -227,7 +224,7 @@ class OptionsPanel:
         elif key != "enter":
             typed.press(key)
         else:
-            option = _OPTIONS[self._place]
+            option = self._selected
             # Text left as it was follows the settings of the next project, if it did so before
             if typed.text != self._read().text(option):
                 is_words = option is FileOption.MATCH_WORDS
@@ -259,48 +256,48 @@ class OptionsPanel:
         values = {
             option: self._value(option, settings=settings, symbols=symbols) for option in _OPTIONS
         }
-        remarks = {
-            option: display_text(settings.note(option) or settings.source(option))
-            for option in _OPTIONS
-        }
+        remarks = [settings.note(option) or settings.source(option) for option in _OPTIONS]
+        room = options.max_width - len(symbols.selected) - 1 - _LABEL_WIDTH
         # A long date format or many words give way to where the values come from
-        room = options.max_width - len(symbols.selected) - 1 - _LABEL_WIDTH - len(_GAP)
-        widest = max(room - max(map(len, remarks.values())), _NARROWEST_VALUE)
-        value_width = min(max(Text(value).cell_len for value in values.values()), widest)
+        widest = max(room - len(_GAP) - max(map(cell_len, remarks)), _NARROWEST_VALUE)
+        value_width = min(max(map(cell_len, values.values())), widest)
         for option in _OPTIONS[self._top : self._top + height]:
-            is_selected = option is _OPTIONS[self._place]
+            is_selected = option is self._selected
             line = Text(no_wrap=True, overflow="crop")
             line.append(f"{symbols.selected if is_selected else ' '} ", style="bold")
             line.append(f"{_LABELS[option]:<{_LABEL_WIDTH}}", style="dim")
             if is_selected and self._typed is not None:
-                line.append_text(
-                    shorten_around(
-                        self._typed.with_cursor(),
-                        self._typed.cursor,
-                        room + len(_GAP),
-                        ellipsis=symbols.ellipsis,
-                    )
+                typed, cursor = self._typed.with_cursor(), self._typed.cursor
+                line.append_text(shorten_around(typed, cursor, room, ellipsis=symbols.ellipsis))
+            else:
+                value = shorten_middle(values[option], value_width, ellipsis=symbols.ellipsis)
+                line.append(pad_cells(value, value_width), style="bold" if is_selected else "")
+                remark = self._remark(
+                    option,
+                    settings=settings,
+                    width=room - value_width - len(_GAP),
+                    symbols=symbols,
                 )
-                yield line
-                continue
-            value = Text(
-                shorten_middle(values[option], value_width, ellipsis=symbols.ellipsis),
-                style="bold" if is_selected else "",
-            )
-            value.pad_right(value_width - value.cell_len)
-            line.append_text(value)
-            remark = remarks[option]
-            if settings.note(option):
-                full_remark = f"{display_text(settings.source(option))}, {remark}"
-                if Text(full_remark).cell_len <= room - value_width:
-                    remark = full_remark
-            remark = shorten_middle(remark, room - value_width, ellipsis=symbols.ellipsis)
-            line.append(f"{_GAP}{remark}", style="dim")
+                line.append(f"{_GAP}{remark}", style="dim")
             yield line
+
+    @property
+    def _selected(self) -> FileOption:
+        """Return the selected option."""
+        return _OPTIONS[self._place]
+
+    @staticmethod
+    def _remark(option: FileOption, *, settings: FileSettings, width: int, symbols: Symbols) -> str:
+        """Return where a value comes from and why it does nothing, or only why when both are too wide."""
+        note, source = settings.note(option), settings.source(option)
+        remark = f"{source}, {note}" if note else source
+        if note and cell_len(remark) > width:
+            remark = note
+        return shorten_middle(remark, width, ellipsis=symbols.ellipsis)
 
     def _value(self, option: FileOption, *, settings: FileSettings, symbols: Symbols) -> str:
         """Return the value to show, with arrows when Left and Right change it."""
         text = display_text(settings.text(option)) or NONE_LABEL
-        if option is _OPTIONS[self._place] and option in _VALUES:
+        if option is self._selected and option in _VALUES:
             return f"{symbols.previous_value} {text} {symbols.next_value}"
         return text
