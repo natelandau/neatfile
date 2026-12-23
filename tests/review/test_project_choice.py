@@ -3,14 +3,31 @@
 import pytest
 
 from neatfile.config import RunOptions, load_settings
+from neatfile.constants import Mode
 from neatfile.features import build_unassigned_plan
 from neatfile.models import LeftReason
 from neatfile.review import ReviewState, ScreenOutcome
-from neatfile.review.project_picker import NO_PROJECT_LABEL
-from neatfile.review.review_labels import CHOOSE_PROJECT_HINT
+from neatfile.review.project_picker import CLEAN_ONLY_LABEL, NO_PROJECT_LABEL
+from neatfile.review.review_labels import (
+    ALREADY_CLEAN_LABEL,
+    APPLY_HINT,
+    CHOOSE_PROJECT_HINT,
+    CLEAN_ONLY_HINT,
+    FILE_HINT,
+    NO_FOLDER_LABEL,
+)
 from neatfile.views.text import UNICODE_SYMBOLS
 from tests.conftest import HOME_SETTINGS
-from tests.review.conftest import draw, erase_all, key_line, press_all, selected_line, type_text
+from tests.review.conftest import (
+    details,
+    draw,
+    erase_all,
+    key_line,
+    list_pane,
+    press_all,
+    selected_line,
+    type_text,
+)
 from tests.review.key_press_work import MAX_CALLS_PER_ADDED_FILE, calls_per_added_file, count_calls
 
 BUDGET = "budget report 2024-02-01.pdf"
@@ -22,13 +39,22 @@ UNMATCHED = "zzz qqq.pdf"
 def review(inbox, write_projects, open_catalog):
     """Return a function that opens a review of files without a project."""
 
-    def _review(*names: str, sections: tuple[str, ...] = (), has_catalog=True) -> ReviewState:
+    def _review(
+        *names: str,
+        sections: tuple[str, ...] = (),
+        has_catalog: bool = True,
+        mode: Mode = Mode.PROCESS,
+        date: str | None = None,
+    ) -> ReviewState:
         for name in names:
             (inbox / name).touch()
         write_projects(*sections)
-        options = RunOptions(files=tuple(inbox / name for name in names))
-        plan = build_unassigned_plan(config=load_settings().config, options=options, cleans=True)
-        return ReviewState(plan, catalog=open_catalog(options=options) if has_catalog else None)
+        options = RunOptions(files=tuple(inbox / name for name in names), date=date)
+        plan = build_unassigned_plan(
+            config=load_settings().config, options=options, cleans=mode.cleans
+        )
+        catalog = open_catalog(options=options, mode=mode) if has_catalog else None
+        return ReviewState(plan, catalog=catalog)
 
     return _review
 
@@ -71,10 +97,16 @@ def test_choosing_a_project_renames_and_files_the_file(review, project_roots):
     assert state.press("enter") is ScreenOutcome.APPLY
 
 
-@pytest.mark.parametrize("key", ["space", "e", "f", "left", "right"])
-def test_file_keys_do_nothing_without_a_project(review, key):
-    """Verify no key but `p` can change a file that has no project, or start changing it."""
-    state = review(BUDGET, OTHER_BUDGET)
+@pytest.mark.parametrize(
+    ("mode", "key"),
+    [
+        *((Mode.PROCESS, key) for key in ("f", "left", "right")),
+        *((Mode.SORT, key) for key in ("space", "e", "f", "left", "right")),
+    ],
+)
+def test_file_keys_do_nothing_without_a_project(review, mode, key):
+    """Verify no key that needs a project, or a run that cleans, changes a file without one."""
+    state = review(BUDGET, OTHER_BUDGET, mode=mode)
     before = state.decisions
 
     state.press(key)
@@ -148,15 +180,16 @@ def test_picked_folder_is_dropped_when_the_project_changes(review, project_roots
     assert state.decisions[0].folder == inbox
 
 
-def test_typed_name_survives_project_changes(review):
-    """Verify a name somebody typed is used in whatever project the file ends up."""
+@pytest.mark.parametrize("last_choice", ["work", CLEAN_ONLY_LABEL])
+def test_typed_name_survives_project_changes(review, last_choice):
+    """Verify a name somebody typed is used wherever the file ends up."""
     state = review(BUDGET)
     choose(state, "home")
     rename(state, "mine.pdf")
 
     choose(state, NO_PROJECT_LABEL)
     assert state.decisions[0].name == BUDGET
-    choose(state, "work")
+    choose(state, last_choice)
 
     assert state.decisions[0].name == "mine.pdf"
 
@@ -201,7 +234,7 @@ def test_unusable_project_keeps_the_earlier_one_and_says_why(
 
     choose(state, "old")
 
-    shown = "".join(line[66:].strip("│ ") for line in draw(state)[1:-2])
+    shown = "".join(line.strip() for line in details(state).splitlines())
     assert "was not found" in shown
     state.press("escape")
     assert state.decisions == before
@@ -275,7 +308,7 @@ def test_row_names_the_project_at_every_width(review, width):
 
 
 def test_long_project_name_leaves_room_for_the_file(review, tmp_path, render_project_section):
-    """Verify the filename shows on the narrowest screen beside a very long project name."""
+    """Verify a very long project name never hides the file, and shows where there is room."""
     long_name = "p" * 80
     (tmp_path / "long").mkdir()
     state = review(
@@ -287,7 +320,7 @@ def test_long_project_name_leaves_room_for_the_file(review, tmp_path, render_pro
 
     row = next(line for line in draw(state, width=60) if "○" in line)
     assert "budget.pdf" in row
-    assert "ppp" in row
+    assert "ppp" in selected_line(state)
 
 
 def test_tied_file_needs_attention(review, project_roots):
@@ -357,3 +390,252 @@ def test_problem_of_a_project_fits_on_the_smallest_screen(review, tmp_path, rend
 
     pane = "".join(line.strip("│ ") for line in draw(state, width=60, height=16))
     assert "Fix path" in pane
+
+
+def test_clean_only_renames_the_file_in_its_folder(review, inbox):
+    """Verify a file without a project gets the global settings and is not moved."""
+    state = review(BUDGET, OTHER_BUDGET)
+
+    choose(state, CLEAN_ONLY_LABEL)
+
+    assert state.files[0].destination == inbox / "budget report.pdf"
+    assert not state.files[1].changes
+    assert CLEAN_ONLY_LABEL in selected_line(state)
+    assert state.press("enter") is ScreenOutcome.APPLY
+
+
+def test_picker_starts_on_clean_only_after_it_was_chosen(review):
+    """Verify cleaning the next file from the list takes two keys."""
+    state = review(BUDGET, OTHER_BUDGET)
+    choose(state, CLEAN_ONLY_LABEL)
+
+    press_all(state, "down", "p", "enter")
+
+    assert [file.plan.is_clean_only for file in state.files] == [True, True]
+
+
+def test_clean_only_replaces_the_project(review, inbox):
+    """Verify nothing of the earlier project stays, neither its folder nor its name."""
+    state = review(BUDGET)
+    choose(state, "home")
+
+    choose(state, CLEAN_ONLY_LABEL)
+
+    assert state.files[0].destination == inbox / "budget report.pdf"
+
+
+def test_clean_only_file_with_a_clean_name_says_so(review):
+    """Verify a person sees why the file they chose does not change."""
+    state = review(UNMATCHED)
+
+    choose(state, CLEAN_ONLY_LABEL)
+
+    assert CLEAN_ONLY_LABEL in selected_line(state)
+    assert ALREADY_CLEAN_LABEL in selected_line(state)
+    assert state.press("enter") is None
+
+
+def test_space_cleans_a_file_and_space_again_leaves_it_untouched(review, inbox):
+    """Verify one key cleans a file in place, and the same key takes it back."""
+    state = review(BUDGET)
+    before = state.decisions
+
+    state.press("space")
+    assert state.files[0].destination == inbox / "budget report.pdf"
+
+    state.press("space")
+    assert state.decisions == before
+    assert state.plan.files[0].needs_project
+
+
+def test_space_does_not_change_where_the_list_starts(review):
+    """Verify cleaning one file never changes the project offered for the next."""
+    state = review(BUDGET, OTHER_BUDGET, UNMATCHED)
+    choose(state, "work")
+
+    press_all(state, "down", "space", "down", "p", "enter")
+
+    assert state.files[2].plan.project.name == "work"
+
+
+def test_typing_a_name_makes_the_file_clean_only(review, inbox):
+    """Verify a typed name is used without a project, and stays through every later change."""
+    state = review(BUDGET)
+
+    rename(state, "mine.pdf")
+    assert state.files[0].destination == inbox / "mine.pdf"
+
+    press_all(state, "space", "space")
+    assert state.files[0].destination == inbox / "mine.pdf"
+
+    choose(state, "home")
+    assert state.files[0].destination.name == "mine.pdf"
+
+
+def test_accepting_the_suggested_name_cleans_the_file(review, inbox):
+    """Verify the name field starts from the name shown in the list, ready to accept."""
+    state = review(BUDGET)
+
+    press_all(state, "e", "enter")
+
+    assert state.files[0].destination == inbox / "budget report.pdf"
+
+
+def test_untouched_file_shows_its_current_and_suggested_name(review):
+    """Verify a person can compare both names without selecting or changing the file."""
+    state = review(OTHER_BUDGET, BUDGET)
+
+    row = next(line for line in list_pane(state) if BUDGET in line)
+
+    assert "budget report.pdf" in row
+    assert not any(file.changes for file in state.files)
+
+
+def test_filter_finds_a_suggested_name(review):
+    """Verify text that is only in the suggested name finds the file."""
+    state = review(UNMATCHED, BUDGET)
+
+    press_all(state, "/", *"report.pdf")
+
+    assert BUDGET in selected_line(state)
+
+
+def test_clean_only_files_with_one_name_get_a_number(review):
+    """Verify two files cleaned to the same name both stay, and the numbered one is marked."""
+    state = review(BUDGET, "budget report 2024-03-01.pdf")
+
+    press_all(state, "space", "down", "space")
+
+    assert len({file.destination for file in state.files}) == 2
+    assert UNICODE_SYMBOLS.attention in selected_line(state)
+
+
+def test_clean_only_file_backs_up_the_file_it_replaces(review, inbox):
+    """Verify a name taken by a file on disk is marked, and that file is not lost."""
+    (inbox / "budget report.pdf").touch()
+    state = review(BUDGET)
+
+    state.press("space")
+
+    assert state.files[0].replaces_existing
+    assert state.files[0].plan.keep_backup
+    assert UNICODE_SYMBOLS.attention in selected_line(state)
+
+
+@pytest.mark.parametrize("types_a_name", [False, True])
+def test_unreadable_file_stays_untouched_and_says_why(review, inbox, monkeypatch, types_a_name):
+    """Verify a file deleted while the screen is open never ends the review."""
+    # With a date format and no date in the name, the date comes from the file itself
+    monkeypatch.setenv("NEATFILE_DATE_FORMAT", "%Y-%m-%d")
+    state = review(UNMATCHED)
+    before = state.decisions
+    (inbox / UNMATCHED).unlink()
+
+    if types_a_name:
+        rename(state, "mine.pdf")
+    else:
+        state.press("space")
+
+    assert any("No such file" in line for line in draw(state))
+    state.press("escape")
+    assert state.decisions == before
+
+
+def test_missing_date_format_blocks_only_clean_only(review):
+    """Verify a project with a date format still works when the global settings have none."""
+    state = review(BUDGET, date="2025-01-02")
+    before = state.decisions
+
+    state.press("space")
+    assert state.decisions == before
+    assert any("--date" in line for line in draw(state))
+
+    state.press("escape")
+    choose(state, "work")
+    assert state.files[0].destination.name == "2025-01-02_budget_report.pdf"
+
+
+def test_filtered_file_stays_selected_after_cleaning(review):
+    """Verify the same file stays selected when no name of it matches the filter any more."""
+    state = review(BUDGET, OTHER_BUDGET)
+    state.press("space")
+    # Only the clean name has this text
+    press_all(state, "/", *"report.pdf", "enter")
+
+    state.press("space")
+
+    assert BUDGET in selected_line(state)
+    assert state.plan.files[0].needs_project
+
+
+def test_key_line_says_what_space_and_enter_do(review):
+    """Verify a person can find the key, and is not told that a cleaned file is filed."""
+    state = review(BUDGET, OTHER_BUDGET)
+    assert CLEAN_ONLY_HINT in key_line(state)
+    assert CLEAN_ONLY_HINT not in key_line(review(UNMATCHED, mode=Mode.SORT))
+
+    choose(state, "home")
+    assert FILE_HINT.format(count=1) in key_line(state)
+
+    press_all(state, "down", "space")
+    assert APPLY_HINT.format(count=2) in key_line(state)
+
+
+def test_remembered_name_is_offered_for_an_untouched_file(review, inbox):
+    """Verify the name field shows the name that Space would give the file."""
+    state = review(BUDGET)
+    rename(state, "mine.pdf")
+    state.press("space")
+    assert not state.files[0].changes
+
+    press_all(state, "e", "enter")
+
+    assert state.files[0].destination == inbox / "mine.pdf"
+
+
+def test_typing_the_current_name_forgets_the_remembered_one(review, inbox):
+    """Verify a person can take back a typed name, so Space cleans the name again."""
+    state = review(BUDGET)
+    rename(state, "mine.pdf")
+    state.press("space")
+
+    rename(state, BUDGET)
+    assert not state.files[0].changes
+    state.press("space")
+
+    assert state.files[0].destination == inbox / "budget report.pdf"
+
+
+@pytest.mark.parametrize("width", [60, 80, 120])
+def test_reason_a_file_stays_is_readable_beside_its_project(review, width):
+    """Verify the reason is never cut, because the details show the project as well."""
+    state = review(UNMATCHED)
+
+    choose(state, "work")
+
+    row = next(line for line in draw(state, width=width) if UNICODE_SYMBOLS.selected in line)
+    assert NO_FOLDER_LABEL in row
+
+
+def test_original_name_typed_in_a_project_does_not_stop_cleaning(review, inbox):
+    """Verify keeping the name in a project does not make it count as clean without one."""
+    state = review(BUDGET)
+    choose(state, "home")
+    rename(state, BUDGET)
+
+    choose(state, NO_PROJECT_LABEL)
+    assert "budget report.pdf" in selected_line(state)
+    state.press("space")
+
+    assert state.files[0].destination == inbox / "budget report.pdf"
+
+
+def test_original_name_kept_in_another_project_is_not_called_clean(review):
+    """Verify the list tells a name a person kept from a name that needs no cleaning."""
+    state = review(BUDGET)
+    choose(state, "home")
+    rename(state, BUDGET)
+
+    choose(state, "work")
+
+    assert ALREADY_CLEAN_LABEL not in selected_line(state)

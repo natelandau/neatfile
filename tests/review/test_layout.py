@@ -6,7 +6,7 @@ import pytest
 from rich.cells import cell_len
 from rich.console import Console
 
-from neatfile.review import FileList, ListRow, two_panes
+from neatfile.review import FileList, ListColumns, ListRow, two_panes
 
 FIRST_HINT = "⏎ File 6"
 KEYS = f"{FIRST_HINT}   ←→ folder  space skip  e rename  f find folder  / filter  q quit"
@@ -14,7 +14,7 @@ NOTE = "Reports/Quarterly"
 LAST_DETAIL = "last detail"
 
 
-def make_files(*, name="2024-02-01_tax_invoice.pdf", count=30, note=NOTE):
+def make_files(*, name="2024-02-01_tax_invoice.pdf", count=30, note=NOTE, new_name=""):
     """Return a list whose rows fall in two groups."""
     return FileList(
         [
@@ -24,6 +24,7 @@ def make_files(*, name="2024-02-01_tax_invoice.pdf", count=30, note=NOTE):
                 included=index % 2 == 0,
                 name=name,
                 note=note,
+                new_name=new_name,
             )
             for index in range(count)
         ]
@@ -31,7 +32,16 @@ def make_files(*, name="2024-02-01_tax_invoice.pdf", count=30, note=NOTE):
 
 
 def draw(
-    *, files, width, height, details="", keys=KEYS, title="work", encoding="utf-8", color=False
+    *,
+    files,
+    width,
+    height,
+    details="",
+    keys=KEYS,
+    title="work",
+    encoding="utf-8",
+    color=False,
+    columns=None,
 ):
     """Return the lines the two panes take on a screen."""
     drawn = io.BytesIO()
@@ -44,7 +54,15 @@ def draw(
         legacy_windows=False,
     )
     console.print(
-        two_panes(title=title, files=files, details=details, keys=keys, width=width, height=height)
+        two_panes(
+            title=title,
+            files=files,
+            details=details,
+            keys=keys,
+            width=width,
+            height=height,
+            columns=columns,
+        )
     )
     return drawn.getvalue().decode(encoding).splitlines()
 
@@ -60,14 +78,21 @@ def draw(
     ],
 )
 @pytest.mark.parametrize("details", ["", "\n".join(["報告書 detail " * 12] * 40)])
-def test_screen_never_exceeds_its_size(width, name, details):
+@pytest.mark.parametrize("columns", [None, ListColumns(place_title="Where")])
+def test_screen_never_exceeds_its_size(width, name, details, columns):
     """Verify the panes and the keys fit at every size, and the keys stay on the last line."""
-    files = make_files(name=name, note=name)
+    files = make_files(name=name, note=name, new_name=name if columns else "")
     files.move(20)
 
     for height in [16, 17, 23, 30, 60]:
         lines = draw(
-            files=files, width=width, height=height, details=details, keys=KEYS * 2, title=name
+            files=files,
+            width=width,
+            height=height,
+            details=details,
+            keys=KEYS * 2,
+            title=name,
+            columns=columns,
         )
 
         assert len(lines) <= height
@@ -76,9 +101,12 @@ def test_screen_never_exceeds_its_size(width, name, details):
 
 
 @pytest.mark.parametrize(("width", "height"), [(1, 1), (5, 3), (20, 4), (40, 8), (110, 2)])
-def test_a_tiny_screen_still_draws(width, height):
+@pytest.mark.parametrize("columns", [None, ListColumns(place_title="Where")])
+def test_a_tiny_screen_still_draws(width, height, columns):
     """Verify a window dragged very small neither fails nor overflows."""
-    lines = draw(files=make_files(), width=width, height=height, details="text")
+    files = make_files(new_name="new.pdf" if columns else "")
+
+    lines = draw(files=files, width=width, height=height, details="text", columns=columns)
 
     assert len(lines) <= height
     assert all(cell_len(line) <= width for line in lines)

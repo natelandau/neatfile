@@ -86,7 +86,10 @@ class FilePlan:
             already sits in a tied folder has no tie.
         needs_folder (bool): Whether the run sorts and no folder matches.
         project (Project | None): The project the file is matched to, if any.
-        needs_project (bool): Whether the run sorts and nobody has chosen a project for the file.
+        needs_project (bool): Whether the file stays untouched until a person chooses a project for
+            it, or cleans it without one.
+        suggested_name (str): The clean name to offer for a file that stays untouched until then, or an
+            empty string when there is none to offer.
         keep_backup (bool): Whether a different file that the change replaces is backed up.
     """
 
@@ -101,7 +104,13 @@ class FilePlan:
     needs_folder: bool
     project: Project | None = None
     needs_project: bool = False
+    suggested_name: str = ""
     keep_backup: bool = True
+
+    @property
+    def is_clean_only(self) -> bool:
+        """Report whether the file gets a clean name and stays in its folder, as in a `clean` run."""
+        return self.project is None and not self.needs_project
 
 
 @dataclass(frozen=True)

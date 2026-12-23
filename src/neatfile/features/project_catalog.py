@@ -7,12 +7,13 @@ from typing import TYPE_CHECKING
 
 from neatfile.config import (
     ADD_DATE_FORMAT_HELP,
-    NO_DATE_FORMAT_MESSAGE,
     UNREADABLE_DATE_MESSAGE,
     ConfigError,
+    date_format_problem,
     describe_invalid_settings,
 )
-from neatfile.projects import UnusableProjectError, open_project
+from neatfile.constants import Mode
+from neatfile.projects import UnusableProjectError, UnusableSettingsError, open_project
 
 from .cleaning import parse_date_option
 from .planning import plan_file
@@ -24,7 +25,6 @@ if TYPE_CHECKING:
     from datefind import FoundDate
 
     from neatfile.config import RunOptions, Settings
-    from neatfile.constants import Mode
     from neatfile.models import FilePlan, Project
 
 UNUSABLE_PROJECT_MESSAGE = "Project {name} cannot be used: {problem}"
@@ -94,6 +94,11 @@ class ProjectCatalog:
             for name in sorted(self._settings.project_files, key=str.casefold)
         )
 
+    @property
+    def can_clean(self) -> bool:
+        """Report whether the run cleans names, so a file can also be cleaned without a project."""
+        return self._mode.cleans
+
     def settings_for(self, name: str) -> Settings:
         """Return the run's settings with a project applied.
 
@@ -131,6 +136,33 @@ class ProjectCatalog:
             mode=self._mode,
             override_date=opened.override_date,
             project=opened.project,
+        )
+
+    def clean_file(self, source: Path) -> FilePlan:
+        """Plan a clean name for a file that stays in its folder, with the settings of no project.
+
+        Args:
+            source (Path): The file's absolute path, with its parent resolved.
+
+        Returns:
+            FilePlan: Everything planned for the file.
+
+        Raises:
+            OSError: If the file cannot be read.
+            UnusableSettingsError: If a date option needs a date format and the settings have none.
+        """
+        config = self._settings.config
+        problem = date_format_problem(config=config, options=self._options)
+        if problem is not None:
+            raise UnusableSettingsError(problem, ADD_DATE_FORMAT_HELP)
+        return plan_file(
+            source,
+            source=source,
+            config=config,
+            options=self._options,
+            mode=Mode.CLEAN,
+            override_date=parse_date_option(self._options.date, config=config),
+            project=None,
         )
 
     def find_problems(self) -> tuple[UnusableProjectError, ...]:
@@ -174,11 +206,9 @@ class ProjectCatalog:
 
         override_date: FoundDate | None = None
         if self._mode.cleans:
-            flag = self._options.option_needing_date_format
-            if flag is not None and not settings.config.date_format:
-                raise _unusable_project(
-                    name, NO_DATE_FORMAT_MESSAGE.format(flag=flag), ADD_DATE_FORMAT_HELP
-                )
+            format_problem = date_format_problem(config=settings.config, options=self._options)
+            if format_problem is not None:
+                raise _unusable_project(name, format_problem, ADD_DATE_FORMAT_HELP)
             override_date = parse_date_option(self._options.date, config=settings.config)
             if self._options.date is not None and override_date is None:
                 raise _unusable_project(

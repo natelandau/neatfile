@@ -779,6 +779,22 @@ class _SettingResolver:
         return Config(**values, project=project), errors
 
 
+def date_format_problem(*, config: Config, options: RunOptions) -> str | None:
+    """Say that a date option of the run needs a date format that the settings do not have.
+
+    Args:
+        config (Config): The settings that apply to the file or the run.
+        options (RunOptions): The CLI-only values for this run.
+
+    Returns:
+        str | None: The problem, or None when there is none.
+    """
+    flag = options.option_needing_date_format
+    if flag is None or config.date_format:
+        return None
+    return NO_DATE_FORMAT_MESSAGE.format(flag=flag)
+
+
 def describe_invalid_settings(errors: Iterable[InvalidSetting | str], *, project_name: str) -> str:
     """Say on one line what is wrong with the settings of a project.
 

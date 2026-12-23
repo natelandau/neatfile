@@ -10,16 +10,16 @@ from neatfile.features import (
     resolve_files,
     starting_decision,
     starting_decisions,
-    unassigned_plan,
 )
 from neatfile.features.cleaning import portable_name
 from neatfile.models import Decision, FilePlan, LeftReason, ResolvedFile, RunPlan
 from neatfile.models.file import split_extension
-from neatfile.projects import UnusableProjectError
+from neatfile.projects import UnusableSettingsError
 from neatfile.utils.paths import path_exists
 
 from .file_details import (
     CHOOSE_PROJECT_MESSAGE,
+    CHOOSE_PROJECT_OR_CLEAN_MESSAGE,
     PATH_NOT_FOUND_MESSAGE,
     STAY_HERE_LABEL,
     UNREADABLE_FILE_MESSAGE,
@@ -34,17 +34,26 @@ from .file_details import (
 )
 from .file_list import FileList, ListRow
 from .folder_search import FolderSearch
-from .layout import details_rows, two_panes
+from .layout import ListColumns, details_rows, two_panes
 from .list_filter import NO_NAME_MATCHES_MESSAGE, ListFilter, ListKey
-from .project_picker import ProjectPicker
+from .project_picker import (
+    CLEAN_ONLY_LABEL,
+    Assignment,
+    ProjectChoice,
+    ProjectPicker,
+    WithoutProject,
+)
 from .review_labels import (
     ALL_FILES_GROUP,
+    APPLY_HINT,
     CHOOSE_PROJECT_KEYS,
+    FILE_HINT,
     FILTER_KEYS,
     FIND_FOLDER_KEYS,
     GROUPS,
     NO_FOLDER_GROUP,
     READY_GROUP,
+    RENAME_FILES_HINT,
     RENAME_KEYS,
     ReviewLabels,
     list_keys,
@@ -53,6 +62,9 @@ from .review_labels import (
 )
 from .screen_model import ScreenOutcome
 from .text_input import TextInput
+
+SORT_COLUMNS = ListColumns(place_title="Where")
+CLEAN_COLUMNS = ListColumns(place_title="Status", is_place_narrow=True)
 
 
 @dataclass
@@ -86,13 +98,14 @@ class ReviewState:
         self._plans = list(plan.files)
         self._catalog = catalog
         self._typed_names: dict[int, str] = {}
-        self._last_project: str | None = None
+        self._last_choice: Assignment | None = None
         self._path_checks: dict[Path, bool] = {}
         self._labels = ReviewLabels(plan, names_projects=catalog is not None)
         self._decisions = list(starting_decisions(plan, attended=True))
         self._files: tuple[ResolvedFile, ...] = ()
         self._files = self._resolve()
         self._change_count = self._count_changes()
+        self._apply_hint = self._choose_apply_hint()
         self._choices = [_FolderChoices() for _ in self._plans]
         # A file keeps its place in the list, so its group is settled when it first shows
         self._groups = {
@@ -159,10 +172,13 @@ class ReviewState:
         return two_panes(
             title=self._title(),
             files=self._list,
-            details=self._details(rows=details_rows(width=width, height=height)),
+            details=self._details(
+                rows=details_rows(width=width, height=height, is_always_below=True)
+            ),
             keys=self._key_line(),
             width=width,
             height=height,
+            columns=SORT_COLUMNS if self._plan.sorts else CLEAN_COLUMNS,
         )
 
     # Keys
@@ -186,17 +202,13 @@ class ReviewState:
         if index is None:
             return
         if key == "p" and self._catalog is not None:
-            project = self._plans[index].project
-            self._mode = ProjectPicker(
-                self._catalog.listings,
-                current=self._last_project if project is None else project.name,
-            )
+            self._open_picker(index)
             return
-        if self._plans[index].needs_project:
+        if self._plans[index].needs_project and not self._can_clean:
             return
         match key:
             case "space":
-                self._skip_or_include(index)
+                self._toggle(index)
             case "left" | "right" if self._has_folder_choices(index):
                 step = 1 if key == "right" else -1
                 last_place = len(self._folder_paths(index)) - 1
@@ -221,10 +233,7 @@ class ReviewState:
                 return
             self._mode = None
             if (index := self._selected_file) is not None:
-                # A name accepted as it was offered still follows the settings of the next project
-                if renaming.typed.text != name_when_included(self._files[index]):
-                    self._typed_names[index] = name
-                self._decide(index, replace(self._decisions[index], name=name, left=None))
+                self._rename(index, text=renaming.typed.text, name=name)
         elif renaming.typed.press(key):
             renaming.error = None
 
@@ -246,47 +255,131 @@ class ReviewState:
         elif key != "enter":
             picker.press(key)
         elif (choice := picker.selected) is not None and (index := self._selected_file) is not None:
-            project = self._plans[index].project
-            if project is not None and project.name == choice.name:
+            if choice == self._assignment(index):
                 self._mode = None
-                self._last_project = choice.name
+                self._remember_choice(choice)
                 if self._decisions[index].left is LeftReason.SKIPPED:
                     self._skip_or_include(index)
                 return
-            try:
-                plan = self._plan_in_project(index, choice.name)
-            except UnusableProjectError as error:
-                picker.error = str(error)
-                return
-            except OSError as error:
-                # The file can be deleted or become unreadable while the screen is open
-                picker.error = UNREADABLE_FILE_MESSAGE.format(reason=error)
-                return
-            self._mode = None
-            self._last_project = choice.name or self._last_project
-            self._replan(index, plan)
+            picker.error = self._assign(index, choice)
+            if picker.error is None:
+                self._mode = None
+                self._remember_choice(choice)
+
+    def _open_picker(
+        self, index: int, *, current: Assignment | None = None, error: str | None = None
+    ) -> None:
+        """List what can happen to a file, starting on what it has now or on the last choice.
+
+        Args:
+            index (int): The file's place in the plan.
+            current (Assignment | None): The entry to start on instead.
+            error (str | None): Why that entry cannot be used, if it cannot.
+        """
+        if self._catalog is None:
+            return
+        if current is None:
+            assignment = self._assignment(index)
+            is_untouched = assignment is WithoutProject.UNTOUCHED
+            current = self._last_choice if is_untouched else assignment
+        picker = ProjectPicker(
+            self._catalog.listings, current=current, offers_clean_only=self._can_clean
+        )
+        picker.error = error
+        self._mode = picker
+
+    def _remember_choice(self, choice: Assignment) -> None:
+        """Offer a choice first for the next file, unless it only took something away."""
+        if choice is not WithoutProject.UNTOUCHED:
+            self._last_choice = choice
 
     # Changes
 
-    def _plan_in_project(self, index: int, project_name: str | None) -> FilePlan:
+    def _rename(self, index: int, *, text: str, name: str) -> None:
+        """Give a file the name a person accepted.
+
+        Args:
+            index (int): The file's place in the plan.
+            text (str): The name exactly as it was in the field.
+            name (str): The same name, made safe for every system.
+        """
+        plan = self._plans[index]
+        keeps_current = plan.needs_project and text == plan.source.name
+        if keeps_current:
+            self._typed_names.pop(index, None)
+        # A name accepted as it was offered still follows the settings of the next project
+        elif text != name_when_included(self._files[index]):
+            self._typed_names[index] = name
+        if plan.needs_project:
+            if keeps_current:
+                self._assign(index, WithoutProject.UNTOUCHED)
+            else:
+                self._clean_only(index)
+        else:
+            self._decide(index, replace(self._decisions[index], name=name, left=None))
+
+    def _assignment(self, index: int) -> Assignment:
+        """Return what a person chose for a file, or that it is untouched."""
+        plan = self._plans[index]
+        if plan.project is not None:
+            return ProjectChoice(plan.project.name)
+        return WithoutProject.CLEAN_ONLY if plan.is_clean_only else WithoutProject.UNTOUCHED
+
+    def _plan_as(self, index: int, assignment: Assignment) -> FilePlan:
         """Plan a file again, with the name a person typed for it earlier.
 
         Raises:
             OSError: If the file cannot be read.
-            UnusableProjectError: If the project cannot be used in this run.
+            UnusableSettingsError: If the settings for the file cannot be used in this run.
         """
         source = self._plans[index].source
-        if self._catalog is None or project_name is None:
-            return unassigned_plan(source)
-        plan = self._catalog.plan_file(source, project_name=project_name)
         typed_name = self._typed_names.get(index)
+        if typed_name == source.name and not isinstance(assignment, ProjectChoice):
+            # A person kept this name for a project, which says nothing about cleaning it later
+            typed_name = None
+        if self._catalog is None or assignment is WithoutProject.UNTOUCHED:
+            untouched = self._plan.files[index]
+            if typed_name is None or not self._can_clean:
+                return untouched
+            return replace(untouched, suggested_name=typed_name)
+        if isinstance(assignment, ProjectChoice):
+            plan = self._catalog.plan_file(source, project_name=assignment.name)
+        else:
+            plan = self._catalog.clean_file(source)
         return plan if typed_name is None else replace(plan, name=typed_name, removed_words=())
 
-    def _replan(self, index: int, plan: FilePlan) -> None:
-        """Start a file over from another plan, without the folders picked for the earlier one."""
+    def _assign(self, index: int, assignment: Assignment) -> str | None:
+        """Start a file over with another assignment, or say why it keeps the one it has."""
+        try:
+            plan = self._plan_as(index, assignment)
+        except UnusableSettingsError as error:
+            return str(error)
+        except OSError as error:
+            # The file can be deleted or become unreadable while the screen is open
+            return UNREADABLE_FILE_MESSAGE.format(reason=error)
         self._plans[index] = plan
+        # Folders picked for the earlier plan do not carry over
         self._choices[index] = _FolderChoices()
         self._decide(index, starting_decision(plan, attended=True))
+        return None
+
+    def _clean_only(self, index: int) -> None:
+        """Clean a file in its folder, or show the problem in the list where another choice can be made."""
+        problem = self._assign(index, WithoutProject.CLEAN_ONLY)
+        if problem is not None:
+            # The list offers a typed name also when the file cannot be cleaned now
+            self._assign(index, WithoutProject.UNTOUCHED)
+            self._open_picker(index, current=WithoutProject.CLEAN_ONLY, error=problem)
+
+    def _toggle(self, index: int) -> None:
+        """Take a file out of the run or put it in, cleaning it in its folder when it has no project."""
+        plan = self._plans[index]
+        if plan.needs_project:
+            self._clean_only(index)
+        elif self._catalog is not None and plan.is_clean_only:
+            self._assign(index, WithoutProject.UNTOUCHED)
+        else:
+            self._skip_or_include(index)
 
     def _skip_or_include(self, index: int) -> None:
         """Leave a file alone, or give it back what it had."""
@@ -331,6 +424,7 @@ class ReviewState:
             if place == index or (new is not old and place in self._groups and new != old):
                 self._rows[place] = self._row(place)
         self._change_count = self._count_changes()
+        self._apply_hint = self._choose_apply_hint()
         self._list.replace_rows(self._ordered_rows())
 
     def _count_changes(self) -> int:
@@ -353,6 +447,18 @@ class ReviewState:
         return self._path_checks[path]
 
     # Facts about the files
+
+    def _choose_apply_hint(self) -> str:
+        """Choose the hint for what Enter does to the files that change."""
+        if not self._plan.sorts:
+            return RENAME_FILES_HINT
+        has_cleaned = any(file.changes and file.plan.is_clean_only for file in self._files)
+        return APPLY_HINT if has_cleaned else FILE_HINT
+
+    @property
+    def _can_clean(self) -> bool:
+        """Report whether a file can be cleaned without a project."""
+        return self._catalog is not None and self._catalog.can_clean
 
     @property
     def _selected_file(self) -> int | None:
@@ -400,7 +506,12 @@ class ReviewState:
 
     def _row(self, index: int) -> ListRow:
         """Build the list row for one file."""
-        return self._labels.file_row(self._files[index], index=index, group=self._group(index))
+        return self._labels.file_row(
+            self._files[index],
+            index=index,
+            group=self._group(index),
+            has_typed_name=index in self._typed_names,
+        )
 
     def _ordered_rows(self) -> list[ListRow]:
         """Return the rows group by group, in plan order within each group."""
@@ -434,7 +545,7 @@ class ReviewState:
             details = self._file_details(index, rows=rows)
         elif selected is not None:
             path = self._plan.not_found[selected - len(self._files)]
-            details = TextDetails(PATH_NOT_FOUND_MESSAGE, label="Path", value=str(path))
+            details = TextDetails(PATH_NOT_FOUND_MESSAGE, values=(("Path", str(path)),))
         else:
             details = TextDetails(NO_NAME_MATCHES_MESSAGE)
 
@@ -450,16 +561,21 @@ class ReviewState:
         """Explain one file, or say how to start when it has no project."""
         plan = self._plans[index]
         if plan.needs_project:
-            return TextDetails(CHOOSE_PROJECT_MESSAGE, label="Now", value=plan.source.name)
+            message = CHOOSE_PROJECT_OR_CLEAN_MESSAGE if self._can_clean else CHOOSE_PROJECT_MESSAGE
+            values = [("Now", plan.source.name)]
+            if new_name := self._rows[index].new_name:
+                values.append(("Clean", new_name))
+            return TextDetails(message, values=tuple(values))
         details = FileDetails(
             file=self._files[index],
             options=self._folder_options(index),
             chosen=self._choices[index].place,
             rows=rows,
         )
-        if self._catalog is None or plan.project is None:
+        if self._catalog is None:
             return details
-        return ProjectFileDetails(project=plan.project.name, details=details, rows=rows)
+        label = CLEAN_ONLY_LABEL if plan.project is None else plan.project.name
+        return ProjectFileDetails(project=label, details=details, rows=rows)
 
     def _key_line(self) -> str:
         """Name the keys that do something now."""
@@ -476,9 +592,10 @@ class ReviewState:
         index = self._selected_file
         return list_keys(
             change_count=self._change_count,
-            sorts=self._plan.sorts,
+            apply_hint=self._apply_hint,
             is_filtered=bool(self._filter.text),
             selected=None if index is None else self._files[index],
             has_folder_choices=index is not None and self._has_folder_choices(index),
             can_choose_project=self._catalog is not None,
+            can_clean_only=self._can_clean,
         )

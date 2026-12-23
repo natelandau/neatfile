@@ -1,12 +1,13 @@
 """Plan every change of a run without prompting or touching the disk."""
 
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
 from datefind import FoundDate
 from nclutils import pp
 
-from neatfile.config import Config, RunOptions
+from neatfile.config import Config, RunOptions, date_format_problem
 from neatfile.constants import Mode
 from neatfile.models import (
     Decision,
@@ -23,7 +24,7 @@ from neatfile.views.progress import track
 
 from .cleaning import clean_name, find_date_text, parse_date_option
 from .file_dates import fallback_file_date
-from .identify_files import find_processable_files
+from .identify_files import FoundFiles, find_processable_files
 from .sorting import match_folders, prepare_model
 
 READING_LABEL = "Reading names"
@@ -137,6 +138,23 @@ def plan_file(
     )
 
 
+def _read_names[T](found: FoundFiles, *, read: Callable[[Path, Path], T]) -> tuple[T, ...]:
+    """Read the name of every file in turn, with a progress line when there are many.
+
+    Args:
+        found (FoundFiles): The files to read.
+        read (Callable[[Path, Path], T]): Reads one file, from its path and its resolved source.
+
+    Returns:
+        tuple[T, ...]: What was read from each file, in the order found.
+    """
+    # Any `-v` prints lines while names are read, which would mix with the progress line
+    is_verbose = pp.get_default().verbosity >= 1
+    found_files = tuple(zip(found.files, found.sources, strict=True))
+    with track(found_files, label=READING_LABEL, is_hidden=is_verbose) as paths:
+        return tuple(read(path, source) for path, source in paths)
+
+
 def build_run_plan(
     *, mode: Mode, config: Config, options: RunOptions, project: Project | None
 ) -> RunPlan:
@@ -169,22 +187,18 @@ def build_run_plan(
     if mode.sorts and project is not None and found.files:
         prepare_model(project=project, user_terms=config.user_terms)
 
-    # Any `-v` prints lines while names are read, which would mix with the progress line
-    is_verbose = pp.get_default().verbosity >= 1
-    found_files = tuple(zip(found.files, found.sources, strict=True))
-    with track(found_files, label=READING_LABEL, is_hidden=is_verbose) as paths:
-        files = tuple(
-            plan_file(
-                path,
-                source=source,
-                config=config,
-                options=options,
-                mode=mode,
-                override_date=override_date,
-                project=project,
-            )
-            for path, source in paths
+    def plan(path: Path, source: Path) -> FilePlan:
+        return plan_file(
+            path,
+            source=source,
+            config=config,
+            options=options,
+            mode=mode,
+            override_date=override_date,
+            project=project,
         )
+
+    files = _read_names(found, read=plan)
 
     return RunPlan(
         files=files,
@@ -210,8 +224,32 @@ def build_unassigned_plan(*, config: Config, options: RunOptions, cleans: bool) 
     found = find_processable_files(
         options.files, config=config, max_depth=options.file_search_depth
     )
+    suggested_names = ("",) * len(found.sources)
+    if cleans and date_format_problem(config=config, options=options) is None:
+        override_date = parse_date_option(options.date, config=config)
+
+        def suggest_name(path: Path, source: Path) -> str:
+            try:
+                return plan_file(
+                    path,
+                    source=source,
+                    config=config,
+                    options=options,
+                    mode=Mode.CLEAN,
+                    override_date=override_date,
+                    project=None,
+                ).name
+            except OSError:
+                # Asking to clean the file reports the reason, so one file never stops the others
+                return ""
+
+        suggested_names = _read_names(found, read=suggest_name)
+    files = tuple(
+        _unassigned_plan(source, suggested_name=name)
+        for source, name in zip(found.sources, suggested_names, strict=True)
+    )
     return RunPlan(
-        files=tuple(unassigned_plan(source) for source in found.sources),
+        files=files,
         not_found=found.not_found,
         ignored_count=found.ignored_count,
         sorts=True,
@@ -219,11 +257,12 @@ def build_unassigned_plan(*, config: Config, options: RunOptions, cleans: bool) 
     )
 
 
-def unassigned_plan(source: Path) -> FilePlan:
+def _unassigned_plan(source: Path, *, suggested_name: str) -> FilePlan:
     """Plan nothing for a file that has no project.
 
     Args:
         source (Path): The file's absolute path, with its parent resolved.
+        suggested_name (str): The clean name to offer, or an empty string.
 
     Returns:
         FilePlan: A plan that keeps the file's name.
@@ -239,6 +278,7 @@ def unassigned_plan(source: Path) -> FilePlan:
         tied_count=0,
         needs_folder=False,
         needs_project=True,
+        suggested_name=suggested_name,
     )
 
 

@@ -25,7 +25,9 @@ from neatfile.views.text import (
 from .text_input import TextInput
 
 STAY_HERE_LABEL = "stay here"
-CHOOSE_PROJECT_MESSAGE = "No project, so this file stays as it is. Press p to choose one."
+_CHOOSE_PROJECT_START = "No project, so this file stays as it is. Press p to choose one"
+CHOOSE_PROJECT_MESSAGE = f"{_CHOOSE_PROJECT_START}."
+CHOOSE_PROJECT_OR_CLEAN_MESSAGE = f"{_CHOOSE_PROJECT_START}, or Space to clean its name."
 PATH_NOT_FOUND_MESSAGE = "The path was not found"
 UNREADABLE_FILE_MESSAGE = "The file cannot be planned: {reason}"
 UNUSABLE_NAME_MESSAGE = "Type at least one letter or number"
@@ -100,18 +102,17 @@ class TextDetails:
 
     Attributes:
         message (str): What to say.
-        label (str): What `value` is, when there is one.
-        value (str): The name or path the message is about.
+        values (tuple[tuple[str, str], ...]): The names or paths the message is about, each after
+            its label.
     """
 
     message: str
-    label: str = ""
-    value: str = ""
+    values: tuple[tuple[str, str], ...] = ()
 
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
-        """Yield the labeled value, then the message."""
-        if self.label:
-            yield _fields([(self.label, Text(display_text(self.value)))])
+        """Yield the labeled values, then the message."""
+        if self.values:
+            yield _fields([(label, Text(display_text(value))) for label, value in self.values])
             yield ""
         yield Text(self.message)
 

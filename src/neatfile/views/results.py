@@ -45,6 +45,8 @@ from .text import UNICODE_SYMBOLS, Symbols, linked, shorten_middle, symbols_for
 UNDO_HINT = "Change your mind? neatfile undo"
 PUT_BACK_HINT = "Put {files} back: neatfile undo"
 NAME_UNCHANGED_MESSAGE = "name unchanged"
+CLEANED_LABEL = "cleaned, not moved"
+CLEANED_COUNT_LABEL = "{count} cleaned"
 LEFT_REASON_MESSAGES: dict[LeftReason, str] = {
     LeftReason.SKIPPED: "you skipped it",
     LeftReason.NO_FOLDER: "no folder matched",
@@ -167,8 +169,18 @@ def _explanation(file: ResolvedFile, explain: ChangeExplainer) -> Text:
     )
 
 
+def _count_cleaned(report: _Report, changes: Sequence[ChangedFile]) -> int:
+    """Return how many files of a run that files were only cleaned."""
+    return sum(change.file.plan.is_clean_only for change in changes) if report.sorts else 0
+
+
 def _changed_heading(
-    report: _Report, *, count: int, projects: Sequence[Project], folder: Path | None
+    report: _Report,
+    *,
+    count: int,
+    cleaned_count: int,
+    projects: Sequence[Project],
+    folder: Path | None,
 ) -> Text:
     """Build the line above the changed files, naming the project or the one folder they are in."""
     place = Text()
@@ -178,6 +190,9 @@ def _changed_heading(
         place = Text(" in ").append_text(linked(projects[0].name, projects[0].path))
     elif folder is not None:
         place = Text(" in ").append_text(linked(folder_name(folder), folder))
+    if cleaned_count:
+        # Joining keeps the link on the project's name from covering the count
+        place = Text.assemble(place, f", {CLEANED_COUNT_LABEL.format(count=cleaned_count)}")
 
     if report.kind is ReportKind.PREVIEW:
         return Text.assemble(f"{count_files(count)} would be {report.verb}", place)
@@ -230,11 +245,17 @@ def _changed_tree(report: _Report, changes: Sequence[ChangedFile]) -> Tree:
         project_name = "" if project is None else project.name
         by_folder.setdefault((project_name, change.file.destination.parent), []).append(change)
     # Without a change, the heading still says which project the files were matched to
-    projects = _distinct_projects(change.file.plan for change in changes) or report.projects
+    projects = (
+        _distinct_projects(change.file.plan for change in changes) if changes else report.projects
+    )
     has_folder_level = bool(projects) or len(by_folder) > 1
+    cleaned_count = _count_cleaned(report, changes)
+    has_cleaned_folder_level = sum(not project_name for project_name, _ in by_folder) > 1
 
     arrow = f"{report.symbols.old_name} "
-    indent = LEVEL_WIDTH * (1 + has_folder_level + (len(projects) > 1))
+    filed_depth = 1 + has_folder_level + (len(projects) > 1)
+    cleaned_depth = 2 + has_cleaned_folder_level if cleaned_count else 0
+    indent = LEVEL_WIDTH * max(filed_depth, cleaned_depth)
     name_width = max(
         (cell_len(display_text(change.file.destination.name)) for change in changes), default=0
     )
@@ -268,17 +289,29 @@ def _changed_tree(report: _Report, changes: Sequence[ChangedFile]) -> Tree:
 
     only_folder = None if len(by_folder) != 1 else next(iter(by_folder))[1]
     tree = new_tree(
-        _changed_heading(report, count=len(changes), projects=projects, folder=only_folder)
+        _changed_heading(
+            report,
+            count=len(changes) - cleaned_count,
+            cleaned_count=cleaned_count,
+            projects=projects,
+            folder=only_folder,
+        )
     )
     project_branches = (
         {one.name: tree.add(linked(f"{one.name}/", one.path, style="bold")) for one in projects}
         if len(projects) > 1
         else {}
     )
-    for project_name, folder in sorted(by_folder):
+    cleaned_branch: Tree | None = None
+    # Files without a project come after every project
+    for project_name, folder in sorted(by_folder, key=lambda key: (not key[0], key)):
         folder_changes = by_folder[project_name, folder]
-        branch = project_branches.get(project_name, tree)
-        if has_folder_level:
+        if cleaned_count and not project_name:
+            cleaned_branch = cleaned_branch or tree.add(Text(CLEANED_LABEL))
+            branch, shows_folder = cleaned_branch, has_cleaned_folder_level
+        else:
+            branch, shows_folder = project_branches.get(project_name, tree), has_folder_level
+        if shows_folder:
             label_text = folder_label(folder, folder_changes[0].file.plan.project)
             branch = branch.add(linked(f"{label_text}/", folder))
         for change in folder_changes:
@@ -368,10 +401,11 @@ def _stopped_line(report: _Report, result: RunResult) -> Text:
     """Say how far a stopped run came, and how to put back what it changed."""
     count = len(result.changed)
     verb = "was" if count == 1 else "were"
+    change_verb = "changed" if _count_cleaned(report, result.changed) else report.verb
     untouched_verb = "was" if result.untouched_count == 1 else "were"
     line = Text.assemble(
         (report.symbols.attention, "bold yellow"),
-        f" Stopped. {count_files(count)} {verb} {report.verb} and "
+        f" Stopped. {count_files(count)} {verb} {change_verb} and "
         f"{result.untouched_count} {untouched_verb} not touched.",
     )
     if result.recorded:
@@ -450,11 +484,14 @@ def print_result(
         planning_flags (Sequence[str]): The run's flags that change what it plans, which a
             suggested command repeats.
     """
+    # Files that are all only cleaned read like a run of `clean`
+    covered = [change.file.plan for change in result.changed] or plan.files
+    only_cleans = any(file.is_clean_only for file in covered) and not _distinct_projects(covered)
     report = _Report(
         console=console,
         symbols=symbols_for(console),
         projects=_distinct_projects(plan.files),
-        sorts=plan.sorts,
+        sorts=plan.sorts and not only_cleans,
         kind=kind,
         explain=explain,
         planning_flags=planning_flags,

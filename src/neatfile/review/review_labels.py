@@ -5,22 +5,23 @@ from pathlib import Path
 from neatfile.models import LeftReason, Project, ResolvedFile, RunPlan
 from neatfile.utils.paths import display_path
 from neatfile.views.result_trees import count_files, folder_label
-from neatfile.views.results import reason_lines
+from neatfile.views.results import NAME_UNCHANGED_MESSAGE, reason_lines
 
 from .file_list import ListRow
-from .project_picker import NO_PROJECT_LABEL
+from .project_picker import CLEAN_ONLY_LABEL, NO_PROJECT_LABEL
 
 WORTH_A_LOOK_GROUP = "Worth a look"
 READY_GROUP = "Ready"
 NO_FOLDER_GROUP = "No folder found, will stay put"
 NOT_FOUND_GROUP = "Not found"
 # The only group of files when a person chooses their projects, so a choice never moves a file
-ALL_FILES_GROUP = "Files"
+ALL_FILES_GROUP = ""
 # The groups in the order the list shows them
 GROUPS = (ALL_FILES_GROUP, WORTH_A_LOOK_GROUP, READY_GROUP, NO_FOLDER_GROUP, NOT_FOUND_GROUP)
 
 SKIPPED_LABEL = "skipped"
 NO_CHANGE_LABEL = "no change"
+ALREADY_CLEAN_LABEL = "already clean"
 NO_FOLDER_LABEL = "no folder found"
 UNCHANGED_COUNT_LABEL = "{count} unchanged"
 UNASSIGNED_COUNT_LABEL = "{count} with no project"
@@ -32,10 +33,13 @@ CHOOSE_PROJECT_KEYS = "⏎ choose  ↑↓ select  type to narrow  esc cancel"
 FILTER_KEYS = "⏎ keep filter  ↑↓ select  esc clear"
 FILE_HINT = "⏎ File {count}"
 RENAME_FILES_HINT = "⏎ Rename {count}"
+APPLY_HINT = "⏎ Apply {count}"
 NOTHING_INCLUDED_HINT = "⏎ Nothing included"
 CHOOSE_FOLDER_HINT = "←→ folder"
 FIND_FOLDER_HINT = "f find folder"
 CHOOSE_PROJECT_HINT = "p project"
+CLEAN_ONLY_HINT = f"space {CLEAN_ONLY_LABEL}"
+RENAME_HINT = "e rename"
 
 
 def has_name_clash(file: ResolvedFile) -> bool:
@@ -76,6 +80,8 @@ def name_when_included(file: ResolvedFile) -> str:
     Returns:
         str: The filename, before any number.
     """
+    if file.plan.needs_project:
+        return file.plan.suggested_name or file.plan.source.name
     # A file without a folder starts with its current name, so its new name is only in the plan
     is_unmatched = file.decision.left is LeftReason.NO_FOLDER
     return file.plan.name if is_unmatched else file.decision.name
@@ -84,26 +90,27 @@ def name_when_included(file: ResolvedFile) -> str:
 def list_keys(
     *,
     change_count: int,
-    sorts: bool,
+    apply_hint: str,
     is_filtered: bool,
     selected: ResolvedFile | None,
     has_folder_choices: bool,
     can_choose_project: bool,
+    can_clean_only: bool,
 ) -> str:
     """Name the keys that do something in the list.
 
     Args:
         change_count (int): How many files Enter changes.
-        sorts (bool): Whether the run files into folders.
+        apply_hint (str): What Enter does, with a place for the count.
         is_filtered (bool): Whether a filter hides files.
         selected (ResolvedFile | None): The selected file, or None when no file can be changed.
         has_folder_choices (bool): Whether the selected file can go to more than one folder.
         can_choose_project (bool): Whether the run lets a person choose the project of each file.
+        can_clean_only (bool): Whether a file without a project can be cleaned.
 
     Returns:
         str: The hints, with two spaces between them.
     """
-    apply_hint = FILE_HINT if sorts else RENAME_FILES_HINT
     hints = [apply_hint.format(count=change_count) if change_count else NOTHING_INCLUDED_HINT]
     if can_choose_project and selected is not None:
         hints.append(CHOOSE_PROJECT_HINT)
@@ -113,9 +120,11 @@ def list_keys(
         if has_folder_choices:
             hints.append(CHOOSE_FOLDER_HINT)
         hints.append("space skip" if selected.included else "space include")
-        hints.append("e rename")
-        if sorts:
+        hints.append(RENAME_HINT)
+        if selected.plan.project is not None:
             hints.append(FIND_FOLDER_HINT)
+    elif selected is not None and can_clean_only:
+        hints.extend([CLEAN_ONLY_HINT, RENAME_HINT])
     hints.extend(["/ filter", "q quit"])
     return "  ".join(hints)
 
@@ -172,13 +181,16 @@ class ReviewLabels:
             self._folder_names[key] = folder_label(folder, project)
         return self._folder_names[key]
 
-    def file_row(self, file: ResolvedFile, *, index: int, group: str) -> ListRow:
+    def file_row(
+        self, file: ResolvedFile, *, index: int, group: str, has_typed_name: bool
+    ) -> ListRow:
         """Build the list row for one file.
 
         Args:
             file (ResolvedFile): The file as it is resolved now.
             index (int): The file's place in the plan.
             group (str): The heading the row belongs under.
+            has_typed_name (bool): Whether a person typed a name for the file.
 
         Returns:
             ListRow: The row.
@@ -191,12 +203,17 @@ class ReviewLabels:
         project = ""
         if self._names_projects:
             needs_attention = file.included and bool(reason_lines(file))
-            project = file.plan.project.name if file.plan.project is not None else ""
+            if file.plan.project is not None:
+                project = file.plan.project.name
+            elif file.plan.is_clean_only:
+                project = CLEAN_ONLY_LABEL
         return ListRow(
             index=index,
             group=group,
             included=changes,
-            name=new_name if file.included else current_name,
+            name=current_name,
+            new_name=self._new_name_text(file, new_name=new_name, has_typed_name=has_typed_name),
+            is_renamed=changes and new_name != current_name,
             note=self._destination(file) if changes else "",
             status=self._status(file, changes=changes),
             project=project,
@@ -248,6 +265,16 @@ class ReviewLabels:
             " · ".join(parts), filter_text=filter_text, hidden_count=hidden_count
         )
 
+    def _new_name_text(self, file: ResolvedFile, *, new_name: str, has_typed_name: bool) -> str:
+        """Return the new name, or say why there is none in a run that cleans."""
+        plan = file.plan
+        if new_name != plan.source.name:
+            return new_name
+        if not self._plan.cleans or (plan.needs_project and not plan.suggested_name):
+            return ""
+        is_clean = plan.name == plan.source.name and not has_typed_name
+        return ALREADY_CLEAN_LABEL if is_clean else NAME_UNCHANGED_MESSAGE
+
     def _status(self, file: ResolvedFile, *, changes: bool) -> str:
         """Say why a file does not change, unless its group already does."""
         if changes:
@@ -256,7 +283,10 @@ class ReviewLabels:
             return NO_PROJECT_LABEL
         if file.decision.left is LeftReason.NO_FOLDER:
             return NO_FOLDER_LABEL if self._names_projects else ""
-        return NO_CHANGE_LABEL if file.included else SKIPPED_LABEL
+        if not file.included:
+            return SKIPPED_LABEL
+        # Beside the new name, the list already says why a file that is only cleaned stays the same
+        return NO_CHANGE_LABEL if file.plan.project is not None else ""
 
     def _destination(self, file: ResolvedFile) -> str:
         """Say which folder a file goes to, in a run that sorts."""

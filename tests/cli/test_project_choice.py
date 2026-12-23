@@ -64,6 +64,22 @@ def test_undo_reverses_both_projects(files, press_on_screen):
     assert [file.read_text() for file in files] == ["apple", "banana", "cherry"]
 
 
+def test_one_run_files_cleans_and_leaves_files_and_undo_restores_them(
+    files, project_roots, press_on_screen
+):
+    """Verify one run can file a file, clean another in place, and leave a third."""
+    press_on_screen(*CHOOSE_HOME, "down", "space", "enter")
+
+    assert run("process", *files) == 0
+
+    assert (project_roots["home"] / "Budget/budget-apple.txt").read_text() == "apple"
+    assert files[1].with_name("budget banana.txt").read_text() == "banana"
+    assert files[2].exists()
+
+    assert run("undo", "--yes") == 0
+    assert [file.read_text() for file in files] == ["apple", "banana", "cherry"]
+
+
 def test_overwrite_rule_follows_the_files_project(files, project_roots, press_on_screen):
     """Verify a replaced file is backed up only when the project of the new file says so."""
     (project_roots["home"] / "Budget/budget-apple.txt").write_text("old")
