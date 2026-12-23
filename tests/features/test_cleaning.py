@@ -507,6 +507,23 @@ def test_portable_name(typed: str, expected: str | None) -> None:
     assert portable_name(typed) == expected
 
 
+@pytest.mark.parametrize("date_format", ["/", "//", ":"])
+@pytest.mark.parametrize("date_only", [True, False])
+def test_date_format_without_usable_characters_keeps_the_name(
+    default_config, date_format, date_only
+) -> None:
+    """Verify a date format never makes a name that is a path to another folder."""
+    cleaned = clean_name(
+        stem="2024-01-01",
+        suffix=".pdf",
+        config=replace(default_config, date_format=date_format),
+        override_date=None,
+        date_only=date_only,
+    )
+
+    assert (cleaned.stem, cleaned.date) == ("2024-01-01", None)
+
+
 def test_portable_name_fits_filename_byte_limit() -> None:
     """Verify a typed name that is too long is shortened and keeps its extension."""
     result = portable_name(f"{'word ' * 80}.txt")
