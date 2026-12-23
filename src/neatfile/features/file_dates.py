@@ -321,6 +321,25 @@ def _read_metadata_file_date(path: Path, *, tz: tzinfo) -> FileDate | None:
         return None
 
 
+def read_file_dates(path: Path, *, tz: tzinfo) -> tuple[FileDate, ...]:
+    """Return every date a file holds besides the one in its name, so a person can choose one.
+
+    Args:
+        path (Path): The file to date.
+        tz (tzinfo): The time zone to express the dates in.
+
+    Returns:
+        tuple[FileDate, ...]: The metadata date if there is one, then the created and the modified
+            date, in `tz`.
+    """
+    metadata_date = _read_metadata_file_date(path, tz=tz)
+    timestamps = (
+        _filesystem_file_date(path, fallback=fallback, tz=tz)
+        for fallback in (DateFallback.CREATED, DateFallback.MODIFIED)
+    )
+    return (*(() if metadata_date is None else (metadata_date,)), *timestamps)
+
+
 def fallback_file_date(path: Path, *, fallback: DateFallback, tz: tzinfo) -> FileDate:
     """Return the date for a file whose name holds none: its metadata date, else a file timestamp.
 

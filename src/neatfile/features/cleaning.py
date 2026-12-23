@@ -3,7 +3,7 @@
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import date, datetime
+from datetime import datetime
 from typing import assert_never
 
 from datefind import FoundDate, find_date
@@ -39,6 +39,9 @@ _SEPARATOR_RUN = f"[{re.escape(''.join(SEPARATOR_CHARACTERS))}]*"
 _SHORT_DIGIT_RUN = re.compile(r"\d{4,7}")
 # Two-digit month and day give the longest output of formats such as `%m%d%y`
 _SAMPLE_DATE = datetime(2000, 12, 31)  # noqa: DTZ001
+
+# Writes a date that a person chose when the settings add none
+DEFAULT_DATE_FORMAT = "%Y-%m-%d"
 
 # ext4 and most other Linux filesystems cap a name at 255 bytes, the tightest common limit. A
 # backup of a replaced file appends `.<23-character id>.bak` (28 bytes) to its name, and that name
@@ -143,8 +146,8 @@ def _remove_date_text(stem: str, date_text: str) -> str:
     return re.sub(pattern=pattern, repl=_replacement, string=stem)
 
 
-def _other_date_reading(*, name_body: str, found: FoundDate, config: Config) -> date | None:
-    """Return the day an ambiguous numeric date means under the other day/month order.
+def _other_date_reading(*, name_body: str, found: FoundDate, config: Config) -> FoundDate | None:
+    """Return what an ambiguous numeric date means under the other day/month order.
 
     Args:
         name_body (str): The name the date was found in.
@@ -152,7 +155,7 @@ def _other_date_reading(*, name_body: str, found: FoundDate, config: Config) -> 
         config (Config): The settings that hold the configured day/month order.
 
     Returns:
-        date | None: The other reading, or None when the date reads one way only: the order is
+        FoundDate | None: The other reading, or None when the date reads one way only: the order is
             neither day nor month first, the name gives the year first, or both orders agree.
     """
     swapped_order: DateFirst
@@ -178,7 +181,43 @@ def _other_date_reading(*, name_body: str, found: FoundDate, config: Config) -> 
         or found.match.startswith(str(found.date.year))
     ):
         return None
-    return other.date
+    return other
+
+
+def name_date_readings(stem: str, *, config: Config) -> tuple[FoundDate, ...]:
+    """Return what the date in a name can mean, so a person can choose the right reading.
+
+    Args:
+        stem (str): The filename without its extension.
+        config (Config): The settings that decide how numeric dates are read and the time zone.
+
+    Returns:
+        tuple[FoundDate, ...]: The date under the configured day/month order, then under the other
+            order when that gives another day. Empty when the stem holds no date.
+    """
+    found = _first_date(text=stem, config=config)
+    if found is None:
+        return ()
+    other = _other_date_reading(name_body=stem, found=found, config=config)
+    return (found,) if other is None else (found, other)
+
+
+def written_date(found: FoundDate, *, config: Config) -> str:
+    """Return a date as it goes into a name.
+
+    A date that names a period longer than a day, such as `March 2025`, keeps a short form
+    (`2025-03`), so the name never gains a day the source did not state.
+
+    Args:
+        found (FoundDate): The date.
+        config (Config): The settings that hold the date format.
+
+    Returns:
+        str: The text.
+    """
+    if found.precision != "day":
+        return found.value
+    return found.datetime.strftime(config.date_format)
 
 
 def _plan_date(
@@ -187,6 +226,7 @@ def _plan_date(
     name_body: str,
     filename_date: FoundDate | None,
     override_date: FoundDate | None,
+    override_source: DateSource,
     fallback_date: Callable[[], FileDate] | None,
 ) -> PlannedDate | None:
     """Return the date to add to the name, in the configured format.
@@ -199,7 +239,8 @@ def _plan_date(
         config (Config): The settings that hold the date format.
         name_body (str): The name the filename date was found in.
         filename_date (FoundDate | None): The first date in the filename, or None.
-        override_date (FoundDate | None): The date from `--date`, or None.
+        override_date (FoundDate | None): The date to use instead of the one in the name, or None.
+        override_source (DateSource): Where `override_date` came from.
         fallback_date (Callable[[], FileDate] | None): Returns the date to use when no other date
             is known, called only then. None adds no date in that case.
 
@@ -212,21 +253,17 @@ def _plan_date(
     chosen_date: FoundDate | None = override_date or filename_date
     if chosen_date is not None:
         from_name: bool = override_date is None
-        text: str = (
-            chosen_date.datetime.strftime(config.date_format)
-            if chosen_date.precision == "day"
-            else chosen_date.value
+        other: FoundDate | None = (
+            _other_date_reading(name_body=name_body, found=chosen_date, config=config)
+            if from_name
+            else None
         )
         return PlannedDate(
-            text=text,
+            text=written_date(chosen_date, config=config),
             value=chosen_date.date,
-            source=DateSource.NAME if from_name else DateSource.OPTION,
+            source=DateSource.NAME if from_name else override_source,
             matched_text=chosen_date.match if from_name else None,
-            other_reading=(
-                _other_date_reading(name_body=name_body, found=chosen_date, config=config)
-                if from_name
-                else None
-            ),
+            other_reading=None if other is None else other.date,
         )
 
     if fallback_date is None:
@@ -400,6 +437,8 @@ def clean_name(
     override_date: FoundDate | None,
     date_only: bool,
     fallback_date: Callable[[], FileDate] | None = None,
+    override_source: DateSource = DateSource.OPTION,
+    adds_date: bool = True,
 ) -> CleanedName:
     """Plan a cleaned filename without touching the disk, so callers can preview or apply it.
 
@@ -418,6 +457,8 @@ def clean_name(
         override_date (FoundDate | None): The date from `--date`, parsed with `parse_date_option`, or None to use the name's own date.
         date_only (bool): Add the date and make no other changes to the name beyond keeping it valid on every system.
         fallback_date (Callable[[], FileDate] | None, optional): Returns the date to use when neither `override_date` nor the name holds one, such as the file's metadata date or a file timestamp. Defaults to None, which adds no date in that case.
+        override_source (DateSource, optional): Where `override_date` came from. Defaults to `--date`.
+        adds_date (bool, optional): Whether to add a date. Pass False to only remove the one in the name.
 
     Returns:
         CleanedName: The planned stem and suffix, the separator used, the date added, and the filler
@@ -430,13 +471,16 @@ def clean_name(
 
     filename_date: FoundDate | None = _first_date(text=name_body, config=config)
     date_text: str = filename_date.match if filename_date else ""
-    planned_date: PlannedDate | None = _plan_date(
-        config=config,
-        name_body=name_body,
-        filename_date=filename_date,
-        override_date=override_date,
-        fallback_date=fallback_date,
-    )
+    planned_date: PlannedDate | None = None
+    if adds_date:
+        planned_date = _plan_date(
+            config=config,
+            name_body=name_body,
+            filename_date=filename_date,
+            override_date=override_date,
+            override_source=override_source,
+            fallback_date=fallback_date,
+        )
     new_date: str = planned_date.text if planned_date else ""
 
     # Guess before trimming the separators around the date, which are part of the name's style

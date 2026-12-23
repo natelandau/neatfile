@@ -295,8 +295,9 @@ def use_terminal(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
 
 
 @pytest.fixture(autouse=True)
-def no_keyboard_device(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep tests from reading answers from the developer's real terminal."""
+def no_keyboard_device(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep tests from reading or changing the developer's real terminal."""
+    monkeypatch.setattr("neatfile.views.terminal._KEYBOARD_DEVICE", tmp_path / "no-keyboard")
     monkeypatch.setattr("neatfile.approval.open_keyboard", lambda: None)
 
 
@@ -369,15 +370,16 @@ def open_catalog() -> Callable[..., ProjectCatalog]:
         mode: Mode = Mode.PROCESS,
         cli_overrides: dict[str, object] | None = None,
         loaded: list[str] | None = None,
+        project_name: str | None = None,
     ) -> ProjectCatalog:
-        def load(name: str) -> Settings:
-            if loaded is not None:
+        def load(name: str | None) -> Settings:
+            if loaded is not None and name is not None:
                 loaded.append(name)
             return load_settings(project_name=name, cli_overrides=cli_overrides)
 
         return ProjectCatalog(
-            settings=load_settings(cli_overrides=cli_overrides),
-            load_project_settings=load,
+            settings=load_settings(project_name=project_name, cli_overrides=cli_overrides),
+            load_settings=load,
             options=options or RunOptions(),
             mode=mode,
         )

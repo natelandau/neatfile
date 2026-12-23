@@ -14,9 +14,11 @@ from neatfile.config import (
 )
 from neatfile.constants import Mode
 from neatfile.projects import UnusableProjectError, UnusableSettingsError, open_project
+from neatfile.utils import model_download
 
 from .cleaning import parse_date_option
 from .planning import plan_file
+from .sorting import needs_model
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -66,23 +68,24 @@ class ProjectCatalog:
         self,
         *,
         settings: Settings,
-        load_project_settings: Callable[[str], Settings],
+        load_settings: Callable[[str | None], Settings],
         options: RunOptions,
         mode: Mode,
     ) -> None:
         """Know every configured project without loading any.
 
         Args:
-            settings (Settings): The settings of the run, loaded without a project.
-            load_project_settings (Callable[[str], Settings]): Loads the settings with the named
-                project applied. It can raise `ConfigError`.
+            settings (Settings): The settings of the run.
+            load_settings (Callable[[str | None], Settings]): Loads the settings with the named
+                project applied, or with none. It can raise `ConfigError`.
             options (RunOptions): The CLI-only values for this run.
             mode (Mode): Which steps the run takes.
         """
         self._settings = settings
-        self._load_project_settings = load_project_settings
+        self._load_settings = load_settings
         self._options = options
         self._mode = mode
+        self._settings_without_project = settings if settings.config.project is None else None
         self._opened: dict[str, _OpenedProject | UnusableProjectError] = {}
 
     @property
@@ -95,9 +98,27 @@ class ProjectCatalog:
         )
 
     @property
-    def can_clean(self) -> bool:
-        """Report whether the run cleans names, so a file can also be cleaned without a project."""
-        return self._mode.cleans
+    def needs_download(self) -> bool:
+        """Report whether choosing a project can download the similarity model first."""
+        return not model_download.is_model_present()
+
+    def settings_without_project(self) -> Settings:
+        """Return the settings that no project changes.
+
+        They load on first use, because a project can replace a global setting that is wrong.
+
+        Returns:
+            Settings: The settings.
+
+        Raises:
+            UnusableSettingsError: If a setting is wrong.
+        """
+        if self._settings_without_project is None:
+            try:
+                self._settings_without_project = self._load_settings(None)
+            except ConfigError as error:
+                raise UnusableSettingsError(str(error)) from error
+        return self._settings_without_project
 
     def settings_for(self, name: str) -> Settings:
         """Return the run's settings with a project applied.
@@ -128,41 +149,16 @@ class ProjectCatalog:
             UnusableProjectError: If the project cannot be used in this run.
         """
         opened = self._open(project_name)
+        self._prepare_model(opened)
         return plan_file(
             source,
             source=source,
             config=opened.settings.config,
             options=self._options,
-            mode=self._mode,
+            # Choosing a project always files, also in a run that otherwise only cleans
+            mode=Mode.PROCESS if self._mode.cleans else Mode.SORT,
             override_date=opened.override_date,
             project=opened.project,
-        )
-
-    def clean_file(self, source: Path) -> FilePlan:
-        """Plan a clean name for a file that stays in its folder, with the settings of no project.
-
-        Args:
-            source (Path): The file's absolute path, with its parent resolved.
-
-        Returns:
-            FilePlan: Everything planned for the file.
-
-        Raises:
-            OSError: If the file cannot be read.
-            UnusableSettingsError: If a date option needs a date format and the settings have none.
-        """
-        config = self._settings.config
-        problem = date_format_problem(config=config, options=self._options)
-        if problem is not None:
-            raise UnusableSettingsError(problem, ADD_DATE_FORMAT_HELP)
-        return plan_file(
-            source,
-            source=source,
-            config=config,
-            options=self._options,
-            mode=Mode.CLEAN,
-            override_date=parse_date_option(self._options.date, config=config),
-            project=None,
         )
 
     def find_problems(self) -> tuple[UnusableProjectError, ...]:
@@ -181,6 +177,18 @@ class ProjectCatalog:
                 return ()
         return tuple(problems)
 
+    @staticmethod
+    def _prepare_model(opened: _OpenedProject) -> None:
+        """Download the similarity model when matching needs it, trying again after a failure."""
+        user_terms = opened.settings.config.user_terms
+        if not needs_model(project=opened.project, user_terms=user_terms):
+            return
+        try:
+            model_download.fetch_model(is_screen_open=True)
+        except model_download.ModelDownloadError as error:
+            problem = f"{error.problem}."
+            raise UnusableProjectError(problem, error.advice) from error
+
     def _open(self, name: str) -> _OpenedProject:
         """Load a project, or raise the error from the first time it could not be used."""
         if name not in self._opened:
@@ -196,7 +204,7 @@ class ProjectCatalog:
     def _load(self, name: str) -> _OpenedProject:
         """Load a project's settings and make sure that this run can use them."""
         try:
-            settings = self._load_project_settings(name)
+            settings = self._load_settings(name)
         except ConfigError as error:
             problem = describe_invalid_settings(error.errors, project_name=name)
             raise _unusable_project(

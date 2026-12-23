@@ -1,13 +1,16 @@
 """Tests for planning files against projects that are loaded on demand."""
 
+import os
 import shutil
 from pathlib import Path
 
 import pytest
 
+from neatfile import constants
 from neatfile.config import RunOptions
-from neatfile.constants import Mode
+from neatfile.constants import Mode, Separator
 from neatfile.projects import UnusableProjectError, UnusableSettingsError
+from neatfile.utils.model_download import ModelDownloadError
 
 
 @pytest.fixture
@@ -52,19 +55,7 @@ def test_command_line_flags_win_over_every_setting(file, write_projects, open_ca
     catalog = open_catalog(cli_overrides={"separator": "dash"})
 
     assert catalog.plan_file(file, project_name="work").name == "2024-02-01-budget-report.pdf"
-    assert catalog.clean_file(file).name == "budget-report.pdf"
-
-
-def test_clean_only_file_gets_the_global_settings(file, write_projects, open_catalog):
-    """Verify a file without a project is cleaned in its folder, with no project's settings."""
-    write_projects()
-
-    plan = open_catalog().clean_file(file)
-
-    assert plan.name == "budget report.pdf"
-    assert plan.is_clean_only
-    assert not plan.folders
-    assert plan.keep_backup
+    assert catalog.settings_without_project().config.separator is Separator.DASH
 
 
 def test_project_loads_once(project_roots, file, write_projects, open_catalog):
@@ -149,8 +140,6 @@ def test_date_option_needs_a_date_format_in_the_chosen_project(
 
     with pytest.raises(UnusableProjectError):
         catalog.plan_file(file, project_name="home")
-    with pytest.raises(UnusableSettingsError):
-        catalog.clean_file(file)
     assert catalog.plan_file(file, project_name="work").date is not None
 
 
@@ -167,3 +156,40 @@ def test_problems_matter_only_when_no_project_works(
     )
 
     assert len(open_catalog().find_problems()) == problem_count
+
+
+def test_failed_download_makes_the_project_unusable_until_it_works(
+    file, write_projects, open_catalog, mocker, monkeypatch, tmp_path
+):
+    """Verify a person can choose the project again once the matching model can be downloaded."""
+    write_projects()
+    catalog = open_catalog()
+    model_folder = os.environ["NEATFILE_MODEL_DIR"]
+    monkeypatch.setenv("NEATFILE_MODEL_DIR", str(tmp_path / "no-model"))
+    failing_download = mocker.patch(
+        "neatfile.utils.model_download.fetch_model",
+        autospec=True,
+        side_effect=ModelDownloadError("No model", "Connect"),
+    )
+
+    assert catalog.needs_download
+    with pytest.raises(UnusableProjectError, match="No model"):
+        catalog.plan_file(file, project_name="home")
+
+    mocker.stop(failing_download)
+    monkeypatch.setenv("NEATFILE_MODEL_DIR", model_folder)
+    assert not catalog.needs_download
+    assert catalog.plan_file(file, project_name="home").folders
+
+
+def test_settings_without_the_project_load_only_when_needed(file, write_projects, open_catalog):
+    """Verify a global setting that the project replaces can be wrong until a file leaves it."""
+    write_projects()
+    config = constants.DEV_CONFIG_PATH
+    config.write_text(f'separator = "tilde"\n{config.read_text()}')
+
+    catalog = open_catalog(project_name="home")
+
+    assert catalog.plan_file(file, project_name="home").name == "budget-report.pdf"
+    with pytest.raises(UnusableSettingsError, match="tilde"):
+        catalog.settings_without_project()
