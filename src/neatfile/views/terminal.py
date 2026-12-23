@@ -2,7 +2,11 @@
 
 import os
 import shutil
+import signal
 import sys
+import threading
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -56,6 +60,53 @@ def open_keyboard() -> TextIO | None:
         return _KEYBOARD_DEVICE.open(encoding="utf-8", errors="replace")
     except OSError:
         return None
+
+
+@contextmanager
+def _signals_hidden_from_screen() -> Generator[None]:
+    """Keep an event loop from also handling a signal, which would close the screen it runs."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    wakeup_fd = signal.set_wakeup_fd(-1)
+    try:
+        yield
+    finally:
+        signal.set_wakeup_fd(wakeup_fd)
+
+
+@contextmanager
+def ctrl_c_signals() -> Generator[None]:
+    """Make Ctrl-C raise a signal while a full screen is open, so it can end a long step.
+
+    A full screen reads every key itself, so Ctrl-C otherwise waits until the step is over. The
+    screen stays open, because only the step sees the signal.
+    """
+    # Imported here because Windows has no such module
+    if sys.platform == "win32":
+        yield
+        return
+    import termios  # noqa: PLC0415
+
+    keyboard = open_keyboard()
+    if keyboard is None:
+        with _signals_hidden_from_screen():
+            yield
+        return
+    with keyboard, _signals_hidden_from_screen():
+        before = termios.tcgetattr(keyboard)
+        changed = termios.tcgetattr(keyboard)
+        local_modes, characters = 3, 6
+        changed[local_modes] |= termios.ISIG
+        # Ctrl-Z and Ctrl-\ would leave the screen open behind the shell
+        disabled = bytes([os.fpathconf(keyboard.fileno(), "PC_VDISABLE") & 0xFF])
+        changed[characters][termios.VSUSP] = disabled
+        changed[characters][termios.VQUIT] = disabled
+        termios.tcsetattr(keyboard, termios.TCSANOW, changed)
+        try:
+            yield
+        finally:
+            termios.tcsetattr(keyboard, termios.TCSANOW, before)
 
 
 def _can_read_keys() -> bool:

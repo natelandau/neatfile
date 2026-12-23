@@ -22,6 +22,7 @@ from neatfile.constants import DATA_DIR
 from neatfile.utils.interrupts import InterruptFlag, stop_other_threads
 from neatfile.views.messages import NO_FILES_CHANGED_MESSAGE, print_error
 from neatfile.views.progress import ProgressLine
+from neatfile.views.terminal import ctrl_c_signals
 
 if TYPE_CHECKING:
     from httpx2 import Request, Response
@@ -45,6 +46,7 @@ _SENTINEL_NAME = ".neatfile-complete"
 
 DOWNLOADING_LABEL = "Downloading the word-matching model, needed once"
 MODEL_DOWNLOAD_FAILED_MESSAGE = "Could not download the word-matching model: {cause}"
+STOPPED_CAUSE = "you stopped the download"
 NO_INTERNET_CAUSE = "no internet connection"
 INCOMPLETE_CAUSE = "the download stopped before it was complete"
 NO_SPACE_CAUSE = "no space left on the disk"
@@ -52,7 +54,8 @@ CANNOT_WRITE_CAUSE = "cannot write to {folder}"
 OFFLINE_MODE_CAUSE = "HF_HUB_OFFLINE turns off downloads"
 SERVER_ERROR_CAUSE = "the server answered with error {status}"
 CLEAN_WORKS_HELP = "neatfile clean works without it."
-_RUN_AGAIN_ADVICE = "Run the same command again."
+_RETRY_WITH_COMMAND = "run the same command again"
+_RETRY_ON_SCREEN = "choose the project again"
 _BYTES_PER_MEGABYTE = 1_000_000
 # Small enough that the shown megabytes keep moving on a slow connection
 _CHUNK_BYTES = 256 * 1024
@@ -66,10 +69,21 @@ class DownloadStoppedError(Exception):
 
 @dataclass(frozen=True)
 class _DownloadFailure:
-    """Hold what stopped a download and what the user can do, both in plain words."""
+    """Hold what stopped a download and what the user can do, both in plain words.
+
+    Attributes:
+        cause (str): What went wrong.
+        advice (str): What to do, with a place for how to start the download again.
+    """
 
     cause: str
-    advice: str = _RUN_AGAIN_ADVICE
+    advice: str = "{retry}."
+
+    def advise(self, *, is_screen_open: bool) -> str:
+        """Return what to do, in a sentence that fits where the download was started."""
+        retry = _RETRY_ON_SCREEN if is_screen_open else _RETRY_WITH_COMMAND
+        sentence = self.advice.format(retry=retry)
+        return f"{sentence[0].upper()}{sentence[1:]}"
 
 
 def model_dir() -> Path:
@@ -83,6 +97,73 @@ def model_dir() -> Path:
     return base / MODEL_DIR_NAME
 
 
+class ModelDownloadError(Exception):
+    """Report why the similarity model could not be downloaded.
+
+    Attributes:
+        problem: What went wrong, in one sentence.
+        advice: What to do about it.
+    """
+
+    def __init__(self, problem: str, advice: str) -> None:
+        self.problem = problem
+        self.advice = advice
+        super().__init__(f"{problem}. {advice}")
+
+
+def is_model_present() -> bool:
+    """Report whether matching works without a download.
+
+    Returns:
+        bool: True when the pinned model is on this computer. False when its folder cannot be read,
+            because the download then says what is wrong with the folder.
+    """
+    try:
+        return _is_complete(model_dir())
+    except OSError:
+        return False
+
+
+def fetch_model(*, is_screen_open: bool = False) -> Path:
+    """Return the directory of the similarity model, downloading it first when it is missing.
+
+    Use this instead of `ensure_model` while a screen is open, because it prints no error.
+
+    Args:
+        is_screen_open (bool): Whether a screen fills the terminal. Then nothing is drawn, and
+            Ctrl-C ends the download with an error.
+
+    Returns:
+        Path: Directory containing the model files.
+
+    Raises:
+        ModelDownloadError: If the model is absent and the download fails.
+        KeyboardInterrupt: If Ctrl-C ends the download while no screen is open.
+    """
+    target = model_dir()
+    if is_model_present():
+        return target
+
+    received = _ReceivedBytes()
+    try:
+        with ctrl_c_signals() if is_screen_open else contextlib.nullcontext():
+            _download_model(target, received=received, is_hidden=is_screen_open)
+    except KeyboardInterrupt as error:
+        if not is_screen_open:
+            raise
+        raise ModelDownloadError(
+            MODEL_DOWNLOAD_FAILED_MESSAGE.format(cause=STOPPED_CAUSE),
+            _DownloadFailure(STOPPED_CAUSE).advise(is_screen_open=True),
+        ) from error
+    except Exception as error:
+        failure = _describe_failure(error, folder=target.parent, received=received.completed)
+        raise ModelDownloadError(
+            MODEL_DOWNLOAD_FAILED_MESSAGE.format(cause=failure.cause),
+            failure.advise(is_screen_open=is_screen_open),
+        ) from error
+    return target
+
+
 def ensure_model() -> Path:
     """Download the similarity model on first use and return its directory.
 
@@ -94,22 +175,11 @@ def ensure_model() -> Path:
     Raises:
         cappa.Exit: If the model is absent and the download fails.
     """
-    target = model_dir()
-    if _is_complete(target):
-        return target
-
-    received = _ReceivedBytes()
     try:
-        _download_model(target, received=received)
-    except Exception as error:
-        failure = _describe_failure(error, folder=target.parent, received=received.completed)
-        print_error(
-            MODEL_DOWNLOAD_FAILED_MESSAGE.format(cause=failure.cause),
-            f"{NO_FILES_CHANGED_MESSAGE} {failure.advice}",
-            CLEAN_WORKS_HELP,
-        )
+        return fetch_model()
+    except ModelDownloadError as error:
+        print_error(error.problem, f"{NO_FILES_CHANGED_MESSAGE} {error.advice}", CLEAN_WORKS_HELP)
         raise cappa.Exit(code=1) from error
-    return target
 
 
 def _is_complete(target: Path) -> bool:
@@ -276,7 +346,7 @@ def _put_in_place(downloaded: Path, *, target: Path) -> None:
             raise
 
 
-def _download_model(target: Path, *, received: _ReceivedBytes) -> None:
+def _download_model(target: Path, *, received: _ReceivedBytes, is_hidden: bool) -> None:
     """Download the model next to its folder, and move it there once it is complete.
 
     A download that fails or is stopped therefore never leaves files that a later run could take
@@ -285,6 +355,7 @@ def _download_model(target: Path, *, received: _ReceivedBytes) -> None:
     Args:
         target (Path): The model folder. An incomplete one is replaced.
         received (_ReceivedBytes): Counts the bytes that arrive.
+        is_hidden (bool): Whether to draw no progress line.
 
     Raises:
         EOFError: If a file is missing or empty after the download.
@@ -308,7 +379,9 @@ def _download_model(target: Path, *, received: _ReceivedBytes) -> None:
         downloaded.mkdir()
         with (
             warnings.catch_warnings(action="ignore"),
-            ProgressLine(DOWNLOADING_LABEL, describe=_describe_megabytes) as line,
+            ProgressLine(
+                DOWNLOADING_LABEL, describe=_describe_megabytes, is_hidden=is_hidden
+            ) as line,
             connections.watch(),
             stop_other_threads(connections.close) as interrupt,
         ):
@@ -351,9 +424,7 @@ def _describe_failure(error: Exception, *, folder: Path, received: int) -> _Down
     chain = list(_error_chain(error))
     numbers = {cause.errno for cause in chain if isinstance(cause, OSError)}
     if numbers & {errno.ENOSPC, errno.EDQUOT}:
-        return _DownloadFailure(
-            NO_SPACE_CAUSE, advice="Free some space, then run the same command again."
-        )
+        return _DownloadFailure(NO_SPACE_CAUSE, advice="Free some space, then {retry}.")
     # Only errors about files name one, so a blocked connection is not taken for a file
     if any(isinstance(cause, OSError) and cause.filename is not None for cause in chain):
         return _DownloadFailure(
@@ -386,14 +457,14 @@ def _describe_network_failure(
         if isinstance(cause, HfHubHTTPError):
             return _DownloadFailure(
                 SERVER_ERROR_CAUSE.format(status=cause.response.status_code),
-                advice="Run the same command again later.",
+                advice="{retry} later.",
             )
     if received or isinstance(chain[0], EOFError):
         return _DownloadFailure(INCOMPLETE_CAUSE)
     if numbers & _NO_NETWORK_ERRNOS or any(
         isinstance(cause, ConnectionError | TimeoutError | socket.gaierror) for cause in chain
     ):
-        return _DownloadFailure(NO_INTERNET_CAUSE, advice="Connect and run the same command again.")
+        return _DownloadFailure(NO_INTERNET_CAUSE, advice="Connect and {retry}.")
     lines = str(chain[0]).splitlines()
     return _DownloadFailure(lines[0].rstrip(".") if lines else type(chain[0]).__name__)
 

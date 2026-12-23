@@ -16,6 +16,7 @@ from neatfile.views.text import (
     Symbols,
     bar,
     name_with_date,
+    problem_text,
     shorten_around,
     shorten_middle,
     shorten_styled,
@@ -25,9 +26,9 @@ from neatfile.views.text import (
 from .text_input import TextInput
 
 STAY_HERE_LABEL = "stay here"
-_CHOOSE_PROJECT_START = "No project, so this file stays as it is. Press p to choose one"
-CHOOSE_PROJECT_MESSAGE = f"{_CHOOSE_PROJECT_START}."
-CHOOSE_PROJECT_OR_CLEAN_MESSAGE = f"{_CHOOSE_PROJECT_START}, or Space to clean its name."
+CHOOSE_PROJECT_MESSAGE = (
+    "No project, so this file stays as it is. Press p to choose one, or c to clean its name."
+)
 PATH_NOT_FOUND_MESSAGE = "The path was not found"
 UNREADABLE_FILE_MESSAGE = "The file cannot be planned: {reason}"
 UNUSABLE_NAME_MESSAGE = "Type at least one letter or number"
@@ -376,6 +377,31 @@ class ProjectFileDetails(SizedDetails):
         if shows_project:
             yield LabeledLine("Project", self.project)
         yield replace(self.details, rows=self.rows - shows_project)
+
+
+@dataclass(frozen=True)
+class ProblemDetails:
+    """Say why a key changed nothing, above the details of the file it was for.
+
+    Attributes:
+        problem (str): What is wrong.
+        details (SizedDetails | TextDetails): What to show below.
+    """
+
+    problem: str
+    details: SizedDetails | TextDetails
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        """Yield the problem, then the details in the lines that are left."""
+        lines = console.render_lines(problem_text(self.problem), options)
+        yield SegmentLines(lines, new_lines=True)
+        details = self.details
+        if isinstance(details, SizedDetails):
+            room = details.rows - len(lines)
+            if room <= 0:
+                return
+            details = replace(details, rows=room)
+        yield details
 
 
 @dataclass(frozen=True)

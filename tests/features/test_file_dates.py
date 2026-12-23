@@ -10,7 +10,7 @@ from pypdf.errors import DependencyError
 from pytest_mock import MockerFixture
 
 from neatfile.constants import DateFallback
-from neatfile.features.file_dates import fallback_file_date
+from neatfile.features.file_dates import fallback_file_date, read_file_dates
 from neatfile.models import DateSource
 from tests.metadata_files import (
     heic_with_open_ended_box,
@@ -273,3 +273,26 @@ def test_fallback_file_date_source(
     assert found.source == expected_source
     if expected_source.is_timestamp:
         assert found.value.timestamp() in {100.0, 200.0}
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "metadata_sources"),
+    [
+        ("a.pdf", pdf_with_creation_date("D:20240102030405Z"), [DateSource.PDF]),
+        ("a.txt", b"text", []),
+    ],
+)
+def test_read_file_dates_lists_every_source(
+    tmp_path: Path, name: str, content: bytes, metadata_sources: list[DateSource]
+) -> None:
+    """Verify every date a file holds can be offered, the most reliable first."""
+    path = tmp_path / name
+    path.write_bytes(content)
+
+    # Linux reports no birth time
+    created = DateSource.CREATED if hasattr(path.stat(), "st_birthtime") else DateSource.MODIFIED
+    assert [found.source for found in read_file_dates(path, tz=TZ)] == [
+        *metadata_sources,
+        created,
+        DateSource.MODIFIED,
+    ]

@@ -15,8 +15,10 @@ from neatfile.features.cleaning import (
     MAX_FILENAME_BYTES,
     NAME_TOO_LONG_MESSAGE,
     clean_name,
+    name_date_readings,
     parse_date_option,
     portable_name,
+    written_date,
 )
 from neatfile.models import DateSource, File, FileDate
 from neatfile.utils.strings import truncate_to_bytes
@@ -521,3 +523,71 @@ def test_portable_name_keeps_a_compound_extension_whole() -> None:
     assert result is not None
     assert result.endswith(".tar.gz")
     assert len(result.encode()) <= MAX_FILENAME_BYTES
+
+
+@pytest.mark.parametrize(
+    ("stem", "date_format", "date_only", "expected"),
+    [
+        pytest.param(
+            "2024-02-01 budget_Report", "%Y-%m-%d", True, "budget_Report", id="words-kept"
+        ),
+        pytest.param("051224 budget_report", "%m%d%y", True, "budget_report", id="short-digits"),
+        pytest.param("budget report 2024-02-01", "", False, "budget_report", id="cleaned"),
+        pytest.param("budget_report", "%Y-%m-%d", True, "budget_report", id="had-no-date"),
+    ],
+)
+def test_no_date_removes_the_date_and_adds_none(
+    default_config: Config, stem: str, date_format: str, date_only: bool, expected: str
+) -> None:
+    """Verify the date can be left out of one name, whatever the settings add."""
+    config = replace(default_config, date_format=date_format, separator=Separator.UNDERSCORE)
+
+    cleaned = clean_name(
+        stem=stem,
+        suffix=".txt",
+        config=config,
+        override_date=None,
+        date_only=date_only,
+        fallback_date=lambda: FileDate(
+            value=datetime(2020, 1, 1, tzinfo=UTC), source=DateSource.CREATED
+        ),
+        adds_date=False,
+    )
+
+    assert cleaned.stem == expected
+    assert cleaned.date is None
+
+
+@pytest.mark.parametrize(
+    ("stem", "expected"),
+    [
+        ("scan 4 3 25", [date(2025, 4, 3), date(2025, 3, 4)]),
+        ("scan 2025-04-03", [date(2025, 4, 3)]),
+        ("scan", []),
+    ],
+)
+def test_name_date_readings_list_both_orders(
+    default_config: Config, stem: str, expected: list[date]
+) -> None:
+    """Verify an ambiguous date is offered in both readings, the configured one first."""
+    readings = name_date_readings(stem, config=default_config)
+
+    assert [found.date for found in readings] == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "date_format", "expected"),
+    [
+        ("April 3 2025", "%d.%m.%Y", "03.04.2025"),
+        ("March 2025", "%Y-%m-%d", "2025-03"),
+    ],
+)
+def test_written_date_follows_the_format(
+    default_config: Config, text: str, date_format: str, expected: str
+) -> None:
+    """Verify a day follows the format, and a longer period keeps its short form."""
+    config = replace(default_config, date_format=date_format)
+    found = parse_date_option(text, config=config)
+
+    assert found is not None
+    assert written_date(found, config=config) == expected

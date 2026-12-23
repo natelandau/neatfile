@@ -11,6 +11,7 @@ from rich.console import Console
 from rich.style import Style
 from rich.text import Text
 
+from neatfile.utils.paths import shorten_home
 from neatfile.utils.text import display_text
 
 _REGIONAL_INDICATORS = range(0x1F1E6, 0x1F200)
@@ -219,6 +220,19 @@ def describe_age(ran_at: datetime, *, now: datetime) -> str:
         unit, length = "hour", timedelta(hours=1)
     count = age // length
     return f"{count} {unit}{'' if count == 1 else 's'} ago"
+
+
+def problem_text(problem: str) -> Text:
+    """Return a problem as every part of a screen shows it, safe to print.
+
+    Args:
+        problem (str): What is wrong, on one or more lines.
+
+    Returns:
+        Text: The problem, with the home folder shortened.
+    """
+    lines = (display_text(shorten_home(line)) for line in problem.splitlines())
+    return Text("\n".join(lines), style="red", overflow="fold")
 
 
 def linked(text: str, path: Path, style: str = "") -> Text:

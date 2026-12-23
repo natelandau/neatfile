@@ -45,8 +45,8 @@ from .text import UNICODE_SYMBOLS, Symbols, linked, shorten_middle, symbols_for
 UNDO_HINT = "Change your mind? neatfile undo"
 PUT_BACK_HINT = "Put {files} back: neatfile undo"
 NAME_UNCHANGED_MESSAGE = "name unchanged"
-CLEANED_LABEL = "cleaned, not moved"
-CLEANED_COUNT_LABEL = "{count} cleaned"
+RENAMED_LABEL = "renamed, not moved"
+RENAMED_COUNT_LABEL = "{count} renamed"
 LEFT_REASON_MESSAGES: dict[LeftReason, str] = {
     LeftReason.SKIPPED: "you skipped it",
     LeftReason.NO_FOLDER: "no folder matched",
@@ -62,6 +62,7 @@ DATE_SOURCE_MESSAGES: dict[DateSource, str] = {
     DateSource.DOCUMENT: "the document",
     DateSource.CREATED: "the file's creation time",
     DateSource.MODIFIED: "the file's last change",
+    DateSource.PERSON: "your choice",
 }
 
 # Old names shorter than this tell the reader too little, so they get their own line
@@ -169,16 +170,16 @@ def _explanation(file: ResolvedFile, explain: ChangeExplainer) -> Text:
     )
 
 
-def _count_cleaned(report: _Report, changes: Sequence[ChangedFile]) -> int:
-    """Return how many files of a run that files were only cleaned."""
-    return sum(change.file.plan.is_clean_only for change in changes) if report.sorts else 0
+def _count_renamed(report: _Report, changes: Sequence[ChangedFile]) -> int:
+    """Return how many files of a run that files were only renamed."""
+    return sum(change.file.plan.is_renamed_only for change in changes) if report.sorts else 0
 
 
 def _changed_heading(
     report: _Report,
     *,
     count: int,
-    cleaned_count: int,
+    renamed_count: int,
     projects: Sequence[Project],
     folder: Path | None,
 ) -> Text:
@@ -190,9 +191,9 @@ def _changed_heading(
         place = Text(" in ").append_text(linked(projects[0].name, projects[0].path))
     elif folder is not None:
         place = Text(" in ").append_text(linked(folder_name(folder), folder))
-    if cleaned_count:
+    if renamed_count:
         # Joining keeps the link on the project's name from covering the count
-        place = Text.assemble(place, f", {CLEANED_COUNT_LABEL.format(count=cleaned_count)}")
+        place = Text.assemble(place, f", {RENAMED_COUNT_LABEL.format(count=renamed_count)}")
 
     if report.kind is ReportKind.PREVIEW:
         return Text.assemble(f"{count_files(count)} would be {report.verb}", place)
@@ -249,13 +250,13 @@ def _changed_tree(report: _Report, changes: Sequence[ChangedFile]) -> Tree:
         _distinct_projects(change.file.plan for change in changes) if changes else report.projects
     )
     has_folder_level = bool(projects) or len(by_folder) > 1
-    cleaned_count = _count_cleaned(report, changes)
-    has_cleaned_folder_level = sum(not project_name for project_name, _ in by_folder) > 1
+    renamed_count = _count_renamed(report, changes)
+    has_renamed_folder_level = sum(not project_name for project_name, _ in by_folder) > 1
 
     arrow = f"{report.symbols.old_name} "
     filed_depth = 1 + has_folder_level + (len(projects) > 1)
-    cleaned_depth = 2 + has_cleaned_folder_level if cleaned_count else 0
-    indent = LEVEL_WIDTH * max(filed_depth, cleaned_depth)
+    renamed_depth = 2 + has_renamed_folder_level if renamed_count else 0
+    indent = LEVEL_WIDTH * max(filed_depth, renamed_depth)
     name_width = max(
         (cell_len(display_text(change.file.destination.name)) for change in changes), default=0
     )
@@ -291,8 +292,8 @@ def _changed_tree(report: _Report, changes: Sequence[ChangedFile]) -> Tree:
     tree = new_tree(
         _changed_heading(
             report,
-            count=len(changes) - cleaned_count,
-            cleaned_count=cleaned_count,
+            count=len(changes) - renamed_count,
+            renamed_count=renamed_count,
             projects=projects,
             folder=only_folder,
         )
@@ -302,13 +303,13 @@ def _changed_tree(report: _Report, changes: Sequence[ChangedFile]) -> Tree:
         if len(projects) > 1
         else {}
     )
-    cleaned_branch: Tree | None = None
+    renamed_branch: Tree | None = None
     # Files without a project come after every project
     for project_name, folder in sorted(by_folder, key=lambda key: (not key[0], key)):
         folder_changes = by_folder[project_name, folder]
-        if cleaned_count and not project_name:
-            cleaned_branch = cleaned_branch or tree.add(Text(CLEANED_LABEL))
-            branch, shows_folder = cleaned_branch, has_cleaned_folder_level
+        if renamed_count and not project_name:
+            renamed_branch = renamed_branch or tree.add(Text(RENAMED_LABEL))
+            branch, shows_folder = renamed_branch, has_renamed_folder_level
         else:
             branch, shows_folder = project_branches.get(project_name, tree), has_folder_level
         if shows_folder:
@@ -401,7 +402,7 @@ def _stopped_line(report: _Report, result: RunResult) -> Text:
     """Say how far a stopped run came, and how to put back what it changed."""
     count = len(result.changed)
     verb = "was" if count == 1 else "were"
-    change_verb = "changed" if _count_cleaned(report, result.changed) else report.verb
+    change_verb = "changed" if _count_renamed(report, result.changed) else report.verb
     untouched_verb = "was" if result.untouched_count == 1 else "were"
     line = Text.assemble(
         (report.symbols.attention, "bold yellow"),
@@ -484,14 +485,14 @@ def print_result(
         planning_flags (Sequence[str]): The run's flags that change what it plans, which a
             suggested command repeats.
     """
-    # Files that are all only cleaned read like a run of `clean`
+    # Files that are all only renamed read like a run of `clean`
     covered = [change.file.plan for change in result.changed] or plan.files
-    only_cleans = any(file.is_clean_only for file in covered) and not _distinct_projects(covered)
+    only_renames = any(file.is_renamed_only for file in covered) and not _distinct_projects(covered)
     report = _Report(
         console=console,
         symbols=symbols_for(console),
         projects=_distinct_projects(plan.files),
-        sorts=plan.sorts and not only_cleans,
+        sorts=plan.sorts and not only_renames,
         kind=kind,
         explain=explain,
         planning_flags=planning_flags,

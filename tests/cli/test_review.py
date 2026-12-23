@@ -100,17 +100,28 @@ def test_screen_stays_closed_when_output_is_not_a_terminal(
     assert not file.exists()
 
 
-@pytest.mark.parametrize(("extra", "expected_code"), [([], 0), (["missing.txt"], 1)])
-def test_screen_stays_closed_when_nothing_changes(
-    create_file, press_on_screen, extra, expected_code
-):
-    """Verify clean names need no review, also when another path was not found."""
+@pytest.mark.parametrize(
+    ("keys", "name"),
+    [
+        pytest.param(("q",), "foo-bar.txt", id="closed"),
+        pytest.param(("d", *"2025-03-31", "enter", "enter"), "2025-03-31-foo-bar.txt", id="dated"),
+    ],
+)
+def test_screen_opens_when_nothing_changes(create_file, press_on_screen, keys, name):
+    """Verify a person can change a file that needs no change, or leave it."""
     file = create_file("foo-bar.txt")
+    press_on_screen(*keys)
+
+    assert run("clean", str(file), *CLEAN_ARGS) == 0
+
+    assert [path.name for path in file.parent.glob("*.txt")] == [name]
+
+
+def test_screen_stays_closed_when_no_file_was_found(press_on_screen, tmp_path):
+    """Verify there is nothing to review when no path exists."""
     opened = press_on_screen()
 
-    code = run("clean", str(file), *extra, *CLEAN_ARGS)
-
-    assert code == expected_code
+    assert run("clean", str(tmp_path / "missing.txt"), *CLEAN_ARGS) == 1
     assert not opened
 
 

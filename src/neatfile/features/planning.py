@@ -1,6 +1,8 @@
 """Plan every change of a run without prompting or touching the disk."""
 
 from collections.abc import Callable
+from contextlib import suppress
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
@@ -10,6 +12,7 @@ from nclutils import pp
 from neatfile.config import Config, RunOptions, date_format_problem
 from neatfile.constants import Mode
 from neatfile.models import (
+    DateSource,
     Decision,
     File,
     FilePlan,
@@ -19,6 +22,7 @@ from neatfile.models import (
     Project,
     RunPlan,
 )
+from neatfile.models.file import split_extension
 from neatfile.utils.strings import guess_separator
 from neatfile.views.progress import track
 
@@ -67,6 +71,104 @@ def _find_tied_folders(
     return folders, len(tied)
 
 
+@dataclass(frozen=True)
+class NameRules:
+    """Say how to change one name.
+
+    Attributes:
+        cleans (bool): Whether to clean the words, rather than only the date.
+        changes_date (bool): Whether to change the date. Without this and `cleans`, the name stays
+            exactly as it is.
+        adds_date (bool): Whether a changed date is added, rather than only removed.
+        keeps_extension (bool): Whether the extension stays as written, rather than in lowercase.
+        override_date (FoundDate | None): The date to add instead of the one in the name.
+        override_source (DateSource): Where `override_date` came from.
+    """
+
+    cleans: bool
+    changes_date: bool = True
+    adds_date: bool = True
+    keeps_extension: bool = False
+    override_date: FoundDate | None = None
+    override_source: DateSource = DateSource.OPTION
+
+
+@dataclass(frozen=True)
+class PlannedName:
+    """Hold the name planned for a file and how it came about."""
+
+    name: str
+    separator: str
+    date: PlannedDate | None
+    date_text: str
+    removed_words: tuple[str, ...]
+
+
+def default_name_rules(
+    *, mode: Mode, options: RunOptions, override_date: FoundDate | None
+) -> NameRules:
+    """Return how a run changes the names of files nobody made a choice for.
+
+    Args:
+        mode (Mode): Which steps the run takes.
+        options (RunOptions): The CLI-only values for this run.
+        override_date (FoundDate | None): The date from `--date`, or None.
+
+    Returns:
+        NameRules: The rules.
+    """
+    if not mode.cleans:
+        return NameRules(cleans=False, changes_date=False)
+    return NameRules(cleans=not options.date_only, override_date=override_date)
+
+
+def plan_name(path: Path, *, name: str, config: Config, rules: NameRules) -> PlannedName:
+    """Plan a new name, from the file's own name or one a person typed for it.
+
+    Args:
+        path (Path): The file's absolute path, read for a date when the name holds none.
+        name (str): The name to change.
+        config (Config): The settings for the file.
+        rules (NameRules): What to change.
+
+    Returns:
+        PlannedName: The name.
+
+    Raises:
+        OSError: If the file must be read for its date and cannot be.
+    """
+    stem, suffix = split_extension(name)
+    if not rules.cleans and not rules.changes_date:
+        date_text = find_date_text(stem, config=config)
+        return PlannedName(
+            name=name,
+            # The date's own hyphens are not the name's style, as in `clean_name`
+            separator=guess_separator(stem.replace(date_text, "")).value,
+            date=None,
+            date_text=date_text,
+            removed_words=(),
+        )
+    cleaned = clean_name(
+        stem=stem,
+        suffix=suffix,
+        config=config,
+        override_date=rules.override_date,
+        date_only=not rules.cleans,
+        fallback_date=partial(
+            fallback_file_date, path=path, fallback=config.date_fallback, tz=config.tz
+        ),
+        override_source=rules.override_source,
+        adds_date=rules.adds_date,
+    )
+    return PlannedName(
+        name=f"{cleaned.stem}{suffix if rules.keeps_extension else cleaned.suffix}",
+        separator=cleaned.separator,
+        date=cleaned.date,
+        date_text=cleaned.date.text if cleaned.date else "",
+        removed_words=cleaned.removed_words,
+    )
+
+
 def plan_file(
     path: Path,
     *,
@@ -91,49 +193,44 @@ def plan_file(
     Returns:
         FilePlan: Everything planned for the file.
     """
+    planned = plan_name(
+        path,
+        name=path.name,
+        config=config,
+        rules=default_name_rules(mode=mode, options=options, override_date=override_date),
+    )
     file = File(path)
-    found_date_text = "" if mode.cleans else find_date_text(file.stem, config=config)
-    # The date's own hyphens are not the name's style, as in `clean_name`
-    separator = guess_separator(file.stem.replace(found_date_text, "")).value
-    date: PlannedDate | None = None
-    removed_words: tuple[str, ...] = ()
-    date_text = found_date_text
-
-    if mode.cleans:
-        cleaned = clean_name(
-            stem=file.stem,
-            suffix=file.suffix,
-            config=config,
-            override_date=override_date,
-            date_only=options.date_only,
-            fallback_date=partial(
-                fallback_file_date, path=path, fallback=config.date_fallback, tz=config.tz
-            ),
-        )
-        file.new_stem = cleaned.stem
-        file.new_suffix = cleaned.suffix
-        separator = cleaned.separator
-        date = cleaned.date
-        date_text = date.text if date else ""
-        removed_words = cleaned.removed_words
+    file.new_stem, file.new_suffix = split_extension(planned.name)
 
     folders: tuple[FolderChoice, ...] = ()
     tied_count = 0
     if mode.sorts and project is not None:
         matches = match_folders(file=file, project=project, user_terms=config.user_terms)
         folders, tied_count = _find_tied_folders(matches, current_folder=source.parent)
+    needs_folder = mode.sorts and not folders
+
+    suggested_name = ""
+    if needs_folder and mode.cleans and options.date_only:
+        # The file stays as it is until a person cleans it, which also cleans the words
+        suggested_name = plan_name(
+            path,
+            name=path.name,
+            config=config,
+            rules=NameRules(cleans=True, override_date=override_date),
+        ).name
 
     return FilePlan(
         source=source,
-        name=file.new_name,
-        separator=separator,
-        date=date,
-        date_text=date_text,
-        removed_words=removed_words,
+        name=planned.name,
+        separator=planned.separator,
+        date=planned.date,
+        date_text=planned.date_text,
+        removed_words=planned.removed_words,
         folders=folders,
         tied_count=tied_count,
-        needs_folder=mode.sorts and not folders,
+        needs_folder=needs_folder,
         project=project,
+        suggested_name=suggested_name,
         keep_backup=not config.overwrite_existing,
     )
 
@@ -224,30 +321,12 @@ def build_unassigned_plan(*, config: Config, options: RunOptions, cleans: bool) 
     found = find_processable_files(
         options.files, config=config, max_depth=options.file_search_depth
     )
-    suggested_names = ("",) * len(found.sources)
-    if cleans and date_format_problem(config=config, options=options) is None:
-        override_date = parse_date_option(options.date, config=config)
+    rules = unassigned_name_rules(config=config, options=options, cleans=cleans)
 
-        def suggest_name(path: Path, source: Path) -> str:
-            try:
-                return plan_file(
-                    path,
-                    source=source,
-                    config=config,
-                    options=options,
-                    mode=Mode.CLEAN,
-                    override_date=override_date,
-                    project=None,
-                ).name
-            except OSError:
-                # Asking to clean the file reports the reason, so one file never stops the others
-                return ""
+    def plan(path: Path, source: Path) -> FilePlan:
+        return plan_unassigned_file(path, source=source, config=config, rules=rules)
 
-        suggested_names = _read_names(found, read=suggest_name)
-    files = tuple(
-        _unassigned_plan(source, suggested_name=name)
-        for source, name in zip(found.sources, suggested_names, strict=True)
-    )
+    files = _read_names(found, read=plan)
     return RunPlan(
         files=files,
         not_found=found.not_found,
@@ -257,16 +336,41 @@ def build_unassigned_plan(*, config: Config, options: RunOptions, cleans: bool) 
     )
 
 
-def _unassigned_plan(source: Path, *, suggested_name: str) -> FilePlan:
-    """Plan nothing for a file that has no project.
+def unassigned_name_rules(*, config: Config, options: RunOptions, cleans: bool) -> NameRules | None:
+    """Return how to make the clean name that a file without a project is offered.
 
     Args:
-        source (Path): The file's absolute path, with its parent resolved.
-        suggested_name (str): The clean name to offer, or an empty string.
+        config (Config): The settings of the run without a project.
+        options (RunOptions): The CLI-only values for this run.
+        cleans (bool): Whether the run cleans filenames.
 
     Returns:
-        FilePlan: A plan that keeps the file's name.
+        NameRules | None: The rules, or None when there is no name to offer.
     """
+    if not cleans or date_format_problem(config=config, options=options) is not None:
+        return None
+    return NameRules(cleans=True, override_date=parse_date_option(options.date, config=config))
+
+
+def plan_unassigned_file(
+    path: Path, *, source: Path, config: Config, rules: NameRules | None
+) -> FilePlan:
+    """Plan nothing for a file that has no project, and offer the name cleaning would give it.
+
+    Args:
+        path (Path): The file's absolute path.
+        source (Path): The same path with its folder resolved.
+        config (Config): The settings of the run without a project.
+        rules (NameRules | None): How to make the name to offer, or None to offer none.
+
+    Returns:
+        FilePlan: A plan that keeps the file's name. It offers no name when the file cannot be read.
+    """
+    suggested_name = ""
+    if rules is not None:
+        # Asking to clean the file reports the reason, so one file never stops the others
+        with suppress(OSError):
+            suggested_name = plan_name(path, name=path.name, config=config, rules=rules).name
     return FilePlan(
         source=source,
         name=source.name,
@@ -279,6 +383,7 @@ def _unassigned_plan(source: Path, *, suggested_name: str) -> FilePlan:
         needs_folder=False,
         needs_project=True,
         suggested_name=suggested_name,
+        keep_backup=not config.overwrite_existing,
     )
 
 
@@ -302,10 +407,10 @@ def starting_decision(file: FilePlan, *, attended: bool) -> Decision:
         tied_and_unattended = file.tied_count > 0 and not attended
         return Decision(
             name=file.name,
-            folder=file.folders[0].path,
+            folder=file.best_folder,
             left=LeftReason.FOLDERS_TIED if tied_and_unattended else None,
         )
-    return Decision(name=file.name, folder=file.source.parent)
+    return Decision(name=file.name, folder=file.best_folder)
 
 
 def starting_decisions(plan: RunPlan, *, attended: bool) -> tuple[Decision, ...]:

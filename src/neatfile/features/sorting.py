@@ -291,6 +291,21 @@ def _rank_folders(
     )
 
 
+def needs_model(*, project: Project, user_terms: tuple[str, ...]) -> bool:
+    """Report whether matching files to a project compares words, which needs the similarity model.
+
+    Args:
+        project (Project): The project whose folders are candidates.
+        user_terms (tuple[str, ...]): Extra terms to match alongside the filename.
+
+    Returns:
+        bool: True unless a term names a folder outright, or no folder has words to compare.
+    """
+    if _match_by_jd_number(terms=user_terms, project=project):
+        return False
+    return any(folder.terms for folder in project.matchable_folders)
+
+
 def prepare_model(*, project: Project, user_terms: tuple[str, ...]) -> None:
     """Download the similarity model if matching needs it and it is missing.
 
@@ -304,9 +319,7 @@ def prepare_model(*, project: Project, user_terms: tuple[str, ...]) -> None:
     Raises:
         cappa.Exit: If the model cannot be downloaded.
     """
-    if _match_by_jd_number(terms=user_terms, project=project) or not any(
-        folder.terms for folder in project.matchable_folders
-    ):
+    if not needs_model(project=project, user_terms=user_terms):
         return
 
     from neatfile.utils.model_download import ensure_model  # noqa: PLC0415

@@ -1,12 +1,15 @@
 """Tests for reviewing planned changes with keys."""
 
 import os
+from contextlib import suppress
 from datetime import date
 from pathlib import Path
 
 import pytest
 
-from neatfile.constants import ProjectType
+from neatfile.config import RunOptions, load_settings
+from neatfile.constants import Mode, ProjectType
+from neatfile.features import FilePlanner
 from neatfile.models import (
     DateSource,
     FilePlan,
@@ -18,6 +21,7 @@ from neatfile.models import (
     RunPlan,
 )
 from neatfile.review import (
+    NO_CHANGE_GROUP,
     NO_FOLDER_GROUP,
     NOT_FOUND_GROUP,
     READY_GROUP,
@@ -37,7 +41,6 @@ from neatfile.review.review_labels import (
     RENAME_FILES_HINT,
     RENAME_KEYS,
     SKIPPED_LABEL,
-    UNCHANGED_COUNT_LABEL,
 )
 from neatfile.review.search_list import MAX_SHOWN_ENTRIES
 from neatfile.views.results import LEFT_REASON_MESSAGES, NUMBERED_MESSAGE
@@ -69,7 +72,7 @@ FOLDERS = [
 @pytest.fixture
 def project(tmp_path):
     """Return a project three folders deep with one ignored folder."""
-    root = tmp_path / "work"
+    root = tmp_path / "filed"
     for folder in FOLDERS:
         (root / folder).mkdir(parents=True, exist_ok=True)
     (root / "Archive" / ".neatfileignore").touch()
@@ -105,19 +108,33 @@ def plan_file(inbox, project):
 
 
 @pytest.fixture
-def review(project):
+def review(project, write_projects, render_project_section, open_catalog):
     """Return a function that opens a review of planned files."""
+    write_projects(render_project_section("work", path=project.path, settings={}), names=())
 
     def _review(*files: FilePlan, not_found=(), sorts=True, cleans=True) -> ReviewState:
-        return ReviewState(
-            RunPlan(
-                files=files,
-                not_found=tuple(not_found),
-                ignored_count=0,
-                sorts=sorts,
-                cleans=cleans,
-            )
+        for file in files:
+            # Some systems cannot hold every name that a file can have elsewhere
+            with suppress(OSError):
+                file.source.touch()
+        plan = RunPlan(
+            files=files,
+            not_found=tuple(not_found),
+            ignored_count=0,
+            sorts=sorts,
+            cleans=cleans,
         )
+        mode = Mode.CLEAN
+        if sorts:
+            mode = Mode.PROCESS if cleans else Mode.SORT
+        planner = FilePlanner(
+            catalog=open_catalog(mode=mode),
+            settings=load_settings(),
+            options=RunOptions(),
+            mode=mode,
+            plans=files,
+        )
+        return ReviewState(plan, planner=planner)
 
     return _review
 
@@ -176,17 +193,34 @@ def test_unmatched_file_is_listed_as_staying_whatever_else_is_uncertain(review, 
     assert group_of(state, "a b.txt") == NO_FOLDER_GROUP
 
 
-def test_unchanged_files_are_counted_and_not_listed(review, plan_file):
-    """Verify a clean run shows only the files that change, and how many do not."""
+def test_unchanged_files_are_listed_last(review, plan_file):
+    """Verify a person can reach a file that needs no change, after the files that do."""
     state = review(
         plan_file("clean.txt", "clean.txt", sorts=False),
         plan_file("a b.txt", "a_b.txt", sorts=False),
         sorts=False,
     )
 
-    lines = draw(state)
-    assert UNCHANGED_COUNT_LABEL.format(count=1) in lines[0]
-    assert not any("clean.txt" in line for line in lines[1:])
+    assert group_of(state, "clean.txt") == NO_CHANGE_GROUP
+    assert "a_b.txt" in selected_line(state)
+
+
+def test_file_leaves_its_group_when_it_starts_to_change(review, plan_file):
+    """Verify a heading that says files stay is never above one that changes."""
+    state = review(
+        plan_file("a.txt", "a.txt", sorts=False),
+        plan_file("b.txt", "b.txt", sorts=False),
+        sorts=False,
+    )
+    press_all(state, "down", "e", "2", "enter")
+
+    assert group_of(state, "b2.txt") == READY_GROUP
+    assert group_of(state, "a.txt") == NO_CHANGE_GROUP
+    assert "b2.txt" in selected_line(state)
+
+    state.press("c")
+    assert group_of(state, "b.txt") == NO_CHANGE_GROUP
+    assert "b.txt" in selected_line(state)
 
 
 def test_replaced_file_is_worth_a_look(review, plan_file, project):
@@ -268,7 +302,7 @@ def test_folder_key_includes_a_skipped_file_only_in_another_folder(
         assert state.files[0].destination == project.path / folder / "a_b.txt"
 
 
-def test_space_on_unmatched_file_renames_in_place(review, plan_file, inbox):
+def test_cleaning_an_unmatched_file_renames_it_in_place(review, plan_file, inbox):
     """Verify an unmatched file joins the ready files with its cleaned name, and goes back."""
     state = review(
         plan_file("a b.txt", "a_b.txt", "Meetings"),
@@ -276,12 +310,12 @@ def test_space_on_unmatched_file_renames_in_place(review, plan_file, inbox):
         plan_file("e f.txt", "e_f.txt"),
     )
 
-    press_all(state, "down", "down", "space")
+    press_all(state, "down", "down", "c")
     assert state.files[2].destination == inbox / "e_f.txt"
     assert group_of(state, "e_f.txt") == READY_GROUP
     assert "e_f.txt" in selected_line(state)
 
-    state.press("space")
+    state.press("c")
     assert state.decisions[2].left is LeftReason.NO_FOLDER
     assert group_of(state, "e f.txt") == NO_FOLDER_GROUP
     assert "e f.txt" in selected_line(state)
@@ -552,8 +586,8 @@ def test_enter_applies_files_hidden_by_the_filter(review, plan_file):
 
 @pytest.mark.parametrize(
     "keys",
-    [["space"], ["f", *"budg", "enter"], ["e", *["backspace"] * 9, "z", "enter"]],
-    ids=["include", "folder", "rename"],
+    [["c"], ["f", *"budg", "enter"], ["e", *["backspace"] * 9, "z", "enter"]],
+    ids=["clean", "folder", "rename"],
 )
 def test_changed_file_stays_selected_under_a_filter(review, plan_file, keys):
     """Verify a file whose new name no longer matches the filter is the one the next key changes."""
@@ -571,8 +605,6 @@ def test_changed_file_stays_selected_under_a_filter(review, plan_file, keys):
     state.press("space")
     assert not state.files[0].included
     assert state.decisions[1:] == before[1:]
-    if keys == ["space"]:
-        assert state.decisions == before
 
 
 def test_numbered_file_stays_selected_when_skipping_removes_its_number(review, plan_file):
@@ -707,25 +739,22 @@ def test_new_clash_marks_the_row_in_its_group(review, plan_file):
     assert NUMBERED_MESSAGE.format(name="a.txt") in details(state)
 
 
-def test_file_that_starts_to_change_is_listed(review, plan_file):
-    """Verify a file never changes without a row, also when another file's change causes it."""
+def test_file_that_another_one_changes_joins_the_ready_files(review, plan_file):
+    """Verify a file never changes unseen, also when another file's change causes it."""
     # Given: A file that keeps its number while another file wants the plain name
     state = review(
         plan_file("a b.txt", "a_b.txt", sorts=False),
         plan_file("a_b_2.txt", "a_b.txt", sorts=False),
         sorts=False,
     )
-    assert not state.files[1].changes
-    assert len([line for line in list_pane(state) if "a_b" in line]) == 1
+    assert group_of(state, "a_b_2.txt") == NO_CHANGE_GROUP
 
     # When: The other file gives up the name
     state.press("space")
 
-    # Then: The second file takes it, and shows
+    # Then: The second file takes it, and shows with the files that change
     assert state.files[1].changes
-    listed = "\n".join(list_pane(state))
-    assert "a b.txt" in listed
-    assert "a_b.txt" in listed
+    assert group_of(state, "a_b_2.txt") == READY_GROUP
 
 
 @pytest.mark.parametrize("key", ["space", "left", "right", "e", "f"])

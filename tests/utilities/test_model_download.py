@@ -3,6 +3,7 @@
 import contextlib
 import errno
 import logging
+import os
 import signal
 import socket
 import threading
@@ -469,3 +470,46 @@ def test_download_prints_nothing_of_its_own(model_folder, mocker, capfd) -> None
     captured = capfd.readouterr()
     assert not captured.out
     assert not captured.err
+
+
+def test_fetch_model_reports_a_failure_without_printing(model_folder, mocker, capsys) -> None:
+    """Verify a failed download never writes over a screen that is open."""
+    mocker.patch(
+        "huggingface_hub.snapshot_download", side_effect=_download_that_raises(ConnectionError())
+    )
+
+    with pytest.raises(model_download.ModelDownloadError) as error:
+        model_download.fetch_model(is_screen_open=True)
+
+    assert model_download.NO_INTERNET_CAUSE in error.value.problem
+    # The command is still running, so running it again is no advice
+    assert "command" not in error.value.advice
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores folder permissions")
+def test_model_folder_that_cannot_be_read_is_an_error(model_folder) -> None:
+    """Verify a locked folder counts as no model, and the download says which folder it is."""
+    model_folder.chmod(0)
+    try:
+        assert not model_download.is_model_present()
+        with pytest.raises(model_download.ModelDownloadError) as error:
+            model_download.fetch_model(is_screen_open=True)
+    finally:
+        model_folder.chmod(0o700)
+
+    assert str(model_folder) in error.value.problem
+
+
+def test_ctrl_c_under_an_open_screen_is_an_error(model_folder, mocker) -> None:
+    """Verify Ctrl-C ends the download without ending the program behind the screen."""
+
+    def _interrupted_download(**_options: object) -> None:
+        signal.raise_signal(signal.SIGINT)
+
+    mocker.patch("huggingface_hub.snapshot_download", side_effect=_interrupted_download)
+
+    with pytest.raises(model_download.ModelDownloadError, match=model_download.STOPPED_CAUSE):
+        model_download.fetch_model(is_screen_open=True)
+
+    assert not list(model_folder.iterdir())

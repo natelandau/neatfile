@@ -1,5 +1,6 @@
 """Models for neatfile."""
 
+from .choices import DateChoice, FileChoices, NoDate, PlannedChange
 from .file import File
 from .plan import (
     ChangedFile,
@@ -21,16 +22,20 @@ from .match import MatchResult  # isort: skip
 
 __all__ = [
     "ChangedFile",
+    "DateChoice",
     "DateSource",
     "Decision",
     "FailedFile",
     "File",
+    "FileChoices",
     "FileDate",
     "FilePlan",
     "Folder",
     "FolderChoice",
     "LeftReason",
     "MatchResult",
+    "NoDate",
+    "PlannedChange",
     "PlannedDate",
     "Project",
     "ResolvedFile",

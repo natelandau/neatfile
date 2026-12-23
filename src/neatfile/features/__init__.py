@@ -10,7 +10,9 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from .applying import apply_changes, planned_result
     from .cleaning import CleanedName, clean_name, parse_date_option
+    from .date_options import DateOption, date_identity
     from .file_dates import fallback_file_date
+    from .file_planner import FilePlanner
     from .identify_files import FoundFiles, find_processable_files
     from .journal import (
         JournalContents,
@@ -29,7 +31,6 @@ if TYPE_CHECKING:
     from .planning import (
         build_run_plan,
         build_unassigned_plan,
-        starting_decision,
         starting_decisions,
     )
     from .project_catalog import ProjectCatalog, ProjectListing
@@ -49,6 +50,9 @@ if TYPE_CHECKING:
 
 _MODULE_OF_NAME = {
     "CleanedName": "cleaning",
+    "DateOption": "date_options",
+    "date_identity": "date_options",
+    "FilePlanner": "file_planner",
     "FoundFiles": "identify_files",
     "JournalContents": "journal",
     "JournalEntry": "journal",
@@ -82,7 +86,6 @@ _MODULE_OF_NAME = {
     "preview_newest_run": "undoing",
     "read_journal": "journal",
     "resolve_files": "resolving",
-    "starting_decision": "planning",
     "starting_decisions": "planning",
     "trim_journal": "journal",
     "undo_newest_run": "undoing",
@@ -106,6 +109,8 @@ def __getattr__(name: str) -> object:
 
 __all__ = [
     "CleanedName",
+    "DateOption",
+    "FilePlanner",
     "FoundFiles",
     "JournalContents",
     "JournalEntry",
@@ -125,6 +130,7 @@ __all__ = [
     "build_run_plan",
     "build_unassigned_plan",
     "clean_name",
+    "date_identity",
     "fallback_file_date",
     "find_processable_files",
     "journal_lock",
@@ -139,7 +145,6 @@ __all__ = [
     "preview_newest_run",
     "read_journal",
     "resolve_files",
-    "starting_decision",
     "starting_decisions",
     "trim_journal",
     "undo_newest_run",

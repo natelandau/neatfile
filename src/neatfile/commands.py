@@ -19,6 +19,7 @@ from neatfile.approval import (
 from neatfile.config import Config, RunOptions, Settings, SourceKind
 from neatfile.constants import Mode
 from neatfile.features import (
+    FilePlanner,
     JournalReadError,
     JournalWriteError,
     ProjectCatalog,
@@ -194,14 +195,15 @@ def _explain_changes(settings: Settings, options: RunOptions) -> ChangeExplainer
 
 
 def _explain_by_project(
-    *, settings: Settings, options: RunOptions, catalog: ProjectCatalog | None
-) -> Callable[[FilePlan], ChangeExplainer]:
-    """Return what explains a file's name, with the settings of the file's own project."""
+    plan: RunPlan, *, planner: FilePlanner, options: RunOptions
+) -> Callable[[FilePlan], ChangeExplainer] | None:
+    """Return what explains a file's name with the settings that apply to it, or None if nobody asked."""
+    if not plan.cleans or pp.get_default().verbosity < 1:
+        return None
 
     def explain(file: FilePlan) -> ChangeExplainer:
-        if catalog is None or file.project is None:
-            return _explain_changes(settings, options)
-        return _explain_changes(catalog.settings_for(file.project.name), options)
+        project_name = None if file.project is None else file.project.name
+        return _explain_changes(planner.settings_for(project_name), options)
 
     return explain
 
@@ -227,14 +229,14 @@ def _plan_run(
     config: Config,
     options: RunOptions,
     project: Project | None,
-    catalog: ProjectCatalog | None,
+    catalog: ProjectCatalog,
 ) -> RunPlan:
     """Plan every file, or only list the files once it is sure that projects can be chosen for them.
 
     Raises:
         cappa.Exit: If no project can be used, or the similarity model cannot be downloaded.
     """
-    if catalog is None:
+    if project is not None or not mode.sorts:
         return build_run_plan(mode=mode, config=config, options=options, project=project)
 
     plan = build_unassigned_plan(config=config, options=options, cleans=mode.cleans)
@@ -257,7 +259,6 @@ def _apply_and_record(
     *,
     plan: RunPlan,
     config: Config,
-    mode: Mode,
     recorder: RunRecorder | None,
     interrupt: InterruptFlag,
 ) -> tuple[RunResult, bool]:
@@ -267,7 +268,6 @@ def _apply_and_record(
         files (Sequence[ResolvedFile]): Every resolved file of the run.
         plan (RunPlan): The plan for this run.
         config (Config): The settings for this run.
-        mode (Mode): The command the run was started with.
         recorder (RunRecorder | None): The open journal, or None to record nothing. It is closed.
         interrupt (InterruptFlag): Whether the user pressed Ctrl-C. A second one can end the work
             after the moves.
@@ -282,7 +282,7 @@ def _apply_and_record(
             files,
             not_found=plan.not_found,
             recorder=recorder,
-            progress_label=FILING_LABEL if mode.sorts else RENAMING_LABEL,
+            progress_label=FILING_LABEL if plan.sorts else RENAMING_LABEL,
             interrupt=interrupt,
         )
     finally:
@@ -310,7 +310,7 @@ def _run_files(
     settings: Settings,
     options: RunOptions,
     project: Project | None,
-    catalog: ProjectCatalog | None,
+    catalog: ProjectCatalog,
     terminal: Terminal,
 ) -> int:
     """Plan, review, apply, and report one run.
@@ -320,8 +320,7 @@ def _run_files(
         settings (Settings): The settings for this run.
         options (RunOptions): The CLI-only values for this run.
         project (Project | None): The project files are sorted into, if any.
-        catalog (ProjectCatalog | None): The projects to choose from for each file, if the run has
-            no project.
+        catalog (ProjectCatalog): The projects a person can choose from for each file.
         terminal (Terminal): What the terminal can show and read.
 
     Returns:
@@ -345,11 +344,8 @@ def _run_files(
     attended = terminal.output_is_terminal and not options.yes if options.dry_run else review.asks
     decisions = starting_decisions(plan, attended=attended)
     files = resolve_files(plan.files, decisions)
-    has_detail = mode.cleans and pp.get_default().verbosity >= 1
-    explain = (
-        _explain_by_project(settings=settings, options=options, catalog=catalog)
-        if has_detail
-        else None
+    planner = FilePlanner(
+        catalog=catalog, settings=settings, options=options, mode=mode, plans=plan.files
     )
 
     has_changes = any(file.changes for file in files)
@@ -358,11 +354,11 @@ def _run_files(
     if review is ReviewMethod.NOBODY and terminal.output_is_terminal and needs_approval:
         print_error(CONFIRMATION_NO_INPUT_MESSAGE)
         raise cappa.Exit(code=1)
-    if review is ReviewMethod.SCREEN and needs_approval:
+    if review is ReviewMethod.SCREEN and plan.files:
         # Only a run that opens the screen pays for loading it
         from neatfile.review import ReviewState  # noqa: PLC0415
 
-        state = ReviewState(plan, catalog=catalog)
+        state = ReviewState(plan, planner=planner)
         approve_on_screen(state)
         plan, files = state.plan, state.files
     elif review is ReviewMethod.QUESTION and has_changes:
@@ -371,7 +367,7 @@ def _run_files(
             plan=plan,
             console=pp.console(),
             kind=ReportKind.PREVIEW,
-            explain=explain,
+            explain=_explain_by_project(plan, planner=planner, options=options),
         )
         if not ask_whether_to_apply():
             pp.info(CLOSED_WITHOUT_CHANGES_MESSAGE)
@@ -392,7 +388,6 @@ def _run_files(
                 files,
                 plan=plan,
                 config=config,
-                mode=mode,
                 recorder=recorder,
                 interrupt=until_reported.enter_context(stop_between_files()),
             )
@@ -403,7 +398,7 @@ def _run_files(
             plan=plan,
             console=pp.console(),
             kind=ReportKind.DRY_RUN if options.dry_run else ReportKind.DONE,
-            explain=explain,
+            explain=_explain_by_project(plan, planner=planner, options=options),
             show_changed=is_terminal,
             planning_flags=options.planning_flags,
         )
@@ -420,7 +415,7 @@ def execute_command(
     settings: Settings,
     options: RunOptions,
     project: Project | None,
-    catalog: ProjectCatalog | None = None,
+    catalog: ProjectCatalog,
 ) -> None:
     """Clean, sort, or clean and sort the files named on the command line, then report every file.
 
@@ -432,9 +427,8 @@ def execute_command(
         settings (Settings): The settings for this run.
         options (RunOptions): The CLI-only values for this run.
         project (Project | None): The project files are sorted into. `Mode.SORT` and
-            `Mode.PROCESS` need it or `catalog`.
-        catalog (ProjectCatalog | None): The projects a person chooses from for each file, when
-            `can_choose_projects` allows it.
+            `Mode.PROCESS` need it unless `can_choose_projects` allows a run without one.
+        catalog (ProjectCatalog): The projects a person can choose from for each file.
 
     Raises:
         cappa.Exit: Always, once processing ends. The code is non-zero when a file failed, was not

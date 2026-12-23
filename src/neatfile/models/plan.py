@@ -18,6 +18,7 @@ class DateSource(StrEnum):
     DOCUMENT = "document"
     CREATED = "created"
     MODIFIED = "modified"
+    PERSON = "person"
 
     @property
     def is_timestamp(self) -> bool:
@@ -89,7 +90,7 @@ class FilePlan:
         needs_project (bool): Whether the file stays untouched until a person chooses a project for
             it, or cleans it without one.
         suggested_name (str): The clean name to offer for a file that stays untouched until then, or an
-            empty string when there is none to offer.
+            empty string when there is none to offer or `name` is that name.
         keep_backup (bool): Whether a different file that the change replaces is backed up.
     """
 
@@ -108,9 +109,14 @@ class FilePlan:
     keep_backup: bool = True
 
     @property
-    def is_clean_only(self) -> bool:
-        """Report whether the file gets a clean name and stays in its folder, as in a `clean` run."""
+    def is_renamed_only(self) -> bool:
+        """Report whether the file can get another name but stays in its folder, as in a `clean` run."""
         return self.project is None and not self.needs_project
+
+    @property
+    def best_folder(self) -> Path:
+        """Return the folder that matches best, or the file's own when none matches."""
+        return self.folders[0].path if self.folders else self.source.parent
 
 
 @dataclass(frozen=True)

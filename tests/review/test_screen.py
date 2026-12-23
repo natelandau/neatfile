@@ -2,6 +2,9 @@
 
 import os
 import signal
+import threading
+import time
+from contextlib import suppress
 from typing import Never
 
 import pytest
@@ -13,6 +16,8 @@ from rich.text import Text
 
 from neatfile.review import ScreenOutcome, screen
 from neatfile.review.screen import run_screen
+from neatfile.utils.interrupts import stop_other_threads
+from neatfile.views.terminal import ctrl_c_signals
 
 DRAWN_NAME = "drawn-name"
 LINK_TARGET = "file:///link-target"
@@ -140,6 +145,27 @@ def test_unknown_keys_are_ignored(unknown):
     run_with_keys(model, f"{unknown}\r")
 
     assert model.keys == ["enter"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows reads Ctrl-C as a key")
+def test_ctrl_c_that_ends_a_long_step_keeps_the_screen_open():
+    """Verify stopping a step that a key started does not also close the screen."""
+
+    def _stop_the_step() -> None:
+        if model.keys == ["j"]:
+            with stop_other_threads(lambda: None), ctrl_c_signals(), suppress(KeyboardInterrupt):
+                os.kill(os.getpid(), signal.SIGINT)
+                time.sleep(1)
+            # Later, because keys that wait together are all read before a signal is
+            threading.Timer(0.2, keyboard.send_text, args=("k\r",)).start()
+
+    model = RecordingModel(on_press=_stop_the_step)
+    with create_pipe_input() as keyboard:
+        keyboard.send_text("j")
+        outcome = run_screen(model, input=keyboard, output=RecordingOutput())
+
+    assert outcome is ScreenOutcome.APPLY
+    assert model.keys == ["j", "k", "enter"]
 
 
 def test_escape_before_interrupt_still_closes():

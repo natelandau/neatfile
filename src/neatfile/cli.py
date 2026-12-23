@@ -511,7 +511,13 @@ class CleanCommand(_CleanArguments):
         # Only a command that changes files pays for loading what changes them
         from neatfile.commands import execute_command  # noqa: PLC0415
 
-        execute_command(mode=Mode.CLEAN, settings=settings, options=options, project=None)
+        execute_command(
+            mode=Mode.CLEAN,
+            settings=settings,
+            options=options,
+            project=None,
+            catalog=_open_catalog(self, mode=Mode.CLEAN, settings=settings, options=options),
+        )
 
 
 @command(name="config", help="Show or create your settings")
@@ -570,7 +576,7 @@ def _open_catalog(
     """Offer every configured project, each loaded with the flags of this run when it is chosen."""
     from neatfile.features import ProjectCatalog  # noqa: PLC0415
 
-    def load_project_settings(name: str) -> Settings:
+    def load_run_settings(name: str | None) -> Settings:
         project_settings = load_settings(project_name=name, cli_overrides=arguments.cli_overrides())
         # The run already warned about the settings outside of the projects
         print_misspelled_settings(
@@ -579,7 +585,7 @@ def _open_catalog(
         return project_settings
 
     return ProjectCatalog(
-        settings=settings, load_project_settings=load_project_settings, options=options, mode=mode
+        settings=settings, load_settings=load_run_settings, options=options, mode=mode
     )
 
 
@@ -601,17 +607,22 @@ def _sort_files(
     from neatfile.commands import can_choose_projects, execute_command  # noqa: PLC0415
 
     project: Project | None = None
-    catalog: ProjectCatalog | None = None
     if mode.cleans:
         _require_readable_date(config=settings.config, options=options)
-    if settings.config.project is None and can_choose_projects(settings=settings, options=options):
-        # The date format can come from a project, so it is checked when one is chosen
-        catalog = _open_catalog(arguments, mode=mode, settings=settings, options=options)
-    else:
+    # The date format can come from a project, so it is checked when one is chosen on the screen
+    if settings.config.project is not None or not can_choose_projects(
+        settings=settings, options=options
+    ):
         if mode.cleans:
             _require_date_format(config=settings.config, options=options)
         project = _require_project(settings, command_name=mode.value, options=options)
-    execute_command(mode=mode, settings=settings, options=options, project=project, catalog=catalog)
+    execute_command(
+        mode=mode,
+        settings=settings,
+        options=options,
+        project=project,
+        catalog=_open_catalog(arguments, mode=mode, settings=settings, options=options),
+    )
 
 
 @command(name="process", help="Clean up names, then file them")
