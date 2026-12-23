@@ -10,8 +10,10 @@ from nclutils import pp
 
 from neatfile.config import Config
 from neatfile.constants import ALWAYS_IGNORE_FILES_REGEXES
-from neatfile.utils.paths import PathMatcher, display_path, path_exists
+from neatfile.utils.paths import PathMatcher, display_path, path_exists, shorten_home
 from neatfile.utils.text import display_text
+
+SYMLINK_SKIPPED_MESSAGE = "Skipped `{path}`: it is a symbolic link"
 
 
 def _is_ignored_file(file: Path, config: Config) -> bool:
@@ -51,6 +53,12 @@ class FoundFiles:
     ignored_count: int
 
 
+def _warn_about_symlink(path: Path) -> None:
+    """Say that a path was skipped because it is a symbolic link."""
+    shown = shorten_home(str(display_path(path)))
+    pp.warning(display_text(SYMLINK_SKIPPED_MESSAGE.format(path=shown)))
+
+
 @dataclass
 class _Search:
     """Collect what a search finds while it walks."""
@@ -69,7 +77,7 @@ def _process_file(path: Path, search: _Search, config: Config) -> None:
         config (Config): The settings that hold the ignore rules
     """
     if path.is_symlink():
-        pp.warning(display_text(f"Symlink: `{display_path(path)}`"))
+        _warn_about_symlink(path)
         search.ignored_count += 1
         return
 
@@ -105,7 +113,7 @@ def _walk_directory(directory: Path, search: _Search, *, config: Config, max_dep
         for dirname in list(dirnames):
             subdirectory = root_path / dirname
             if subdirectory.is_symlink():
-                pp.warning(display_text(f"Symlink: `{display_path(subdirectory)}`"))
+                _warn_about_symlink(subdirectory)
                 search.ignored_count += 1
                 dirnames.remove(dirname)
             elif _is_ignored_file(file=subdirectory, config=config):
@@ -139,7 +147,8 @@ def _process_path(path: Path, search: _Search, *, config: Config, max_depth: int
         search.not_found.append(path)
         return
 
-    if path.is_dir() and not path.is_symlink():
+    # A person who names a link to a folder means the folder
+    if path.is_dir():
         _walk_directory(directory=path, search=search, config=config, max_depth=max_depth)
         return
 
@@ -149,7 +158,7 @@ def _process_path(path: Path, search: _Search, *, config: Config, max_depth: int
 def find_processable_files(paths: Sequence[Path], *, config: Config, max_depth: int) -> FoundFiles:
     """Recursively find all processable files from a list of paths.
 
-    Search through the provided paths and their subdirectories to find files that should be processed, excluding symlinks and ignored files. For directories, only search to `max_depth`. A file reached through more than one path is listed once.
+    Search through the provided paths and their subdirectories to find files that should be processed, excluding symlinks and ignored files. A symlink to a directory is searched only when `paths` names it. For directories, only search to `max_depth`. A file reached through more than one path is listed once.
 
     Args:
         paths (Sequence[Path]): File or directory paths to search

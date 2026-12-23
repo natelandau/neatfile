@@ -162,7 +162,7 @@ These options change what a run does:
 
 For all options, run `neatfile <subcommand> --help`.
 
-neatfile skips symbolic links and shows a warning for each one. It always ignores `__pycache__` folders and names that end in `.DS_Store`, `.neatfile`, or `.stignore`, also when you name such a file on the command line.
+neatfile skips symbolic links and shows a warning for each one. If you name a link to a folder on the command line, neatfile searches that folder. It always ignores `__pycache__` folders and names that end in `.DS_Store`, `.neatfile`, or `.stignore`, also when you name such a file on the command line.
 
 With `--yes`, or when the output goes to a file or a pipe, a file that matches two or more folders equally stays where it is, and so does a file that matches no folder. An ambiguous date does not stop a file: neatfile reads the date in the order that `date_first` sets. To see what `--yes` does before you use it, run the command with `--dry-run --yes`.
 

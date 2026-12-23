@@ -219,7 +219,6 @@ def test_same_file_reached_twice_is_planned_once(tmp_path, default_config):
     )
 
     assert [planned.source for planned in plan.files] == [file.parent.resolve() / file.name]
-    assert plan.ignored_count == 1
 
 
 def test_folder_choice_path_is_resolved_for_a_linked_project(tmp_path, default_config, monkeypatch):

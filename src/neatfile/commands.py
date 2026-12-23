@@ -50,7 +50,8 @@ from neatfile.views.terminal import (
 )
 
 NO_FILES_MESSAGE = "No files to {command} in {searched}"
-IGNORED_FILES_HELP = "{count} ignored, -v shows why"
+IGNORED_FILES_MESSAGE = "{count} ignored"
+VERBOSE_HINT = "-v shows why"
 SEARCH_DEPTH_HELP = "To look inside subfolders, pass --depth with the number of levels"
 STOPPED_WITHOUT_CHANGES_MESSAGE = "Stopped. No files were changed."
 RENAMING_LABEL = "Renaming"
@@ -155,13 +156,16 @@ def _stop_when_nothing_was_found(plan: RunPlan, *, mode: Mode, options: RunOptio
     """
     if plan.files or plan.not_found:
         return
+    help_text = SEARCH_DEPTH_HELP
+    if plan.ignored_count:
+        help_text = IGNORED_FILES_MESSAGE.format(count=plan.ignored_count)
+        if pp.get_default().verbosity < 1:
+            help_text = f"{help_text}, {VERBOSE_HINT}"
     print_error(
         NO_FILES_MESSAGE.format(
             command=mode.value, searched=_describe_searched_paths(options.files)
         ),
-        IGNORED_FILES_HELP.format(count=plan.ignored_count)
-        if plan.ignored_count
-        else SEARCH_DEPTH_HELP,
+        help_text,
     )
     raise cappa.Exit(code=1)
 
