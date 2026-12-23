@@ -6,6 +6,7 @@ Import `run_screen` from `neatfile.review.screen`, because that module loads pro
 from .file_list import FileList, ListRow
 from .layout import ListColumns, two_panes
 from .review_labels import (
+    NO_CHANGE_GROUP,
     NO_FOLDER_GROUP,
     NOT_FOUND_GROUP,
     READY_GROUP,
@@ -18,6 +19,7 @@ from .undo_state import UndoState
 
 __all__ = [
     "NOT_FOUND_GROUP",
+    "NO_CHANGE_GROUP",
     "NO_FOLDER_GROUP",
     "READY_GROUP",
     "WORTH_A_LOOK_GROUP",

@@ -64,17 +64,23 @@ def test_undo_reverses_both_projects(files, press_on_screen):
     assert [file.read_text() for file in files] == ["apple", "banana", "cherry"]
 
 
-def test_one_run_files_cleans_and_leaves_files_and_undo_restores_them(
-    files, project_roots, press_on_screen
+def test_one_run_treats_each_file_its_own_way_and_undo_restores_them(
+    files, create_file, project_roots, press_on_screen
 ):
-    """Verify one run can file a file, clean another in place, and leave a third."""
-    press_on_screen(*CHOOSE_HOME, "down", "space", "enter")
+    """Verify one run can file, clean, and date files, and leave one alone."""
+    untouched = create_file("damson 2024-02-01.txt", content="damson")
+    date_keys = ("d", *"2025-03-31", "enter")
+    press_on_screen(*CHOOSE_HOME, "down", "c", "down", *date_keys, "enter")
 
-    assert run("process", *files) == 0
+    assert run("process", *files, untouched) == 0
 
+    folder = files[0].parent
     assert (project_roots["home"] / "Budget/budget-apple.txt").read_text() == "apple"
-    assert files[1].with_name("budget banana.txt").read_text() == "banana"
-    assert files[2].exists()
+    assert {path.name: path.read_text() for path in folder.glob("*.txt")} == {
+        "budget banana.txt": "banana",
+        "2025-03-31 budget cherry.txt": "cherry",
+        untouched.name: "damson",
+    }
 
     assert run("undo", "--yes") == 0
     assert [file.read_text() for file in files] == ["apple", "banana", "cherry"]
@@ -127,12 +133,23 @@ def test_terminal_without_a_screen_still_needs_a_project(
 
 
 def test_project_option_starts_every_file_in_that_project(files, project_roots, press_on_screen):
-    """Verify `--project` still applies to the whole run, and `p` does not change that."""
-    press_on_screen("p", "enter")
+    """Verify `--project` applies to every file, and one of them can still go somewhere else."""
+    press_on_screen(*CHOOSE_HOME, "enter")
 
     assert run("sort", "--project", "work", *files) == 0
 
-    assert len(list((project_roots["work"] / "Budget").iterdir())) == 3
+    counts = [len(list((project_roots[name] / "Budget").iterdir())) for name in ("home", "work")]
+    assert counts == [1, 2]
+
+
+def test_clean_files_one_file_into_a_project(files, project_roots, press_on_screen):
+    """Verify `clean` can move a file that a person gave a project, and renames the others."""
+    press_on_screen(*CHOOSE_HOME, "enter")
+
+    assert run("clean", *files) == 0
+
+    assert (project_roots["home"] / "Budget/budget-apple.txt").read_text() == "apple"
+    assert files[1].with_name("budget banana.txt").read_text() == "banana"
 
 
 def test_only_missing_paths_open_no_screen(press_on_screen, tmp_path):

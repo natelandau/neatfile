@@ -6,10 +6,9 @@ from dataclasses import dataclass, field
 from rich.console import Console, ConsoleOptions, RenderResult
 from rich.text import Text
 
-from neatfile.utils.paths import shorten_home
 from neatfile.utils.strings import comparable_text
 from neatfile.utils.text import display_text
-from neatfile.views.text import shorten_middle, symbols_for
+from neatfile.views.text import problem_text, shorten_middle, symbols_for
 
 from .file_list import list_step, scroll_top
 from .text_input import TextInput
@@ -63,6 +62,7 @@ class SearchList[T]:
         field_label: str,
         nothing_found_message: str,
         start: int = 0,
+        notice: str | None = None,
     ) -> None:
         """Show every entry, with one selected.
 
@@ -71,10 +71,12 @@ class SearchList[T]:
             field_label (str): What the typed words are about.
             nothing_found_message (str): What to say when no entry has all the words.
             start (int): The place of the entry to select first.
+            notice (str | None): What to know before choosing, shown while there is no error.
         """
         self.rows = MAX_SHOWN_ENTRIES + 1
         self.error: str | None = None
         self._entries = tuple(entries)
+        self._notice = notice
         self._field_label = field_label
         self._nothing_found_message = nothing_found_message
         self._typed = TextInput()
@@ -126,20 +128,19 @@ class SearchList[T]:
         self._place = 0
 
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
-        """Yield the typed words, then the error, then as many entries as fit, one line each."""
+        """Yield the typed words, then the error or notice, then as many entries as fit, one line each."""
         symbols = symbols_for(console)
         typed = Text.assemble(
             (f"{self._field_label:<{_FIELD_WIDTH}}", "dim"),
             self._typed.with_cursor(),
             overflow="fold",
         )
-        error = None
+        message = Text(self._notice, style="dim") if self._notice else None
         if self.error is not None:
-            lines = (display_text(shorten_home(line)) for line in self.error.splitlines())
-            error = Text("\n".join(lines), style="red")
+            message = problem_text(self.error)
         used_rows = len(console.render_lines(typed, options))
-        if error is not None:
-            used_rows += len(console.render_lines(error, options))
+        if message is not None:
+            used_rows += len(console.render_lines(message, options))
         room = max(self.rows - used_rows, 1)
         fits_all = len(self._found) <= min(MAX_SHOWN_ENTRIES, room)
         # A list that does not fit keeps one line to say how many entries are out of view
@@ -154,8 +155,8 @@ class SearchList[T]:
         )
         yield typed
         # Above the entries, so a small screen cuts those and not the problem
-        if error is not None:
-            yield error
+        if message is not None:
+            yield message
 
         if not self._found:
             yield Text(self._nothing_found_message, style="yellow")
