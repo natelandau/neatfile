@@ -1,6 +1,6 @@
 """Hold a run's planned changes while a person reviews them, and change them key by key."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -10,7 +10,15 @@ from rich.console import Group, RenderableType
 
 from neatfile.features import DateOption, FilePlanner, resolve_files, starting_decisions
 from neatfile.features.cleaning import portable_name
-from neatfile.models import DateSource, Decision, FileChoices, LeftReason, ResolvedFile, RunPlan
+from neatfile.models import (
+    ChangedSettings,
+    DateSource,
+    Decision,
+    FileChoices,
+    LeftReason,
+    ResolvedFile,
+    RunPlan,
+)
 from neatfile.models.file import split_extension
 from neatfile.projects import UnusableSettingsError
 from neatfile.utils.paths import path_exists
@@ -33,13 +41,15 @@ from .file_details import (
 )
 from .file_list import FileList, ListRow
 from .folder_search import FolderSearch
-from .layout import ListColumns, details_rows, two_panes
+from .layout import DETAILS_TITLE, ListColumns, details_rows, two_panes
 from .list_filter import NO_NAME_MATCHES_MESSAGE, ListFilter, ListKey
+from .options_panel import OPTIONS_TITLE, FileOption, FileSettings, OptionsPanel
 from .project_picker import NO_PROJECT_LABEL, ProjectPicker
 from .review_labels import (
     ALL_FILES_GROUP,
     APPLY_HINT,
     CHOOSE_DATE_KEYS,
+    CHOOSE_OPTIONS_KEYS,
     CHOOSE_PROJECT_KEYS,
     FILE_HINT,
     FILTER_KEYS,
@@ -69,6 +79,16 @@ class _Renaming:
 
     typed: TextInput
     error: str | None = None
+
+
+_KEYS_WHILE_OPEN: Mapping[type, str] = {
+    _Renaming: RENAME_KEYS,
+    FolderSearch: FIND_FOLDER_KEYS,
+    ProjectPicker: CHOOSE_PROJECT_KEYS,
+    DatePicker: CHOOSE_DATE_KEYS,
+    OptionsPanel: CHOOSE_OPTIONS_KEYS,
+    ListFilter: FILTER_KEYS,
+}
 
 
 class ReviewState:
@@ -108,7 +128,9 @@ class ReviewState:
         self._not_found_rows = self._labels.not_found_rows()
         self._list = FileList(self._ordered_rows())
         self._filter = ListFilter(self._list)
-        self._mode: _Renaming | FolderSearch | ProjectPicker | DatePicker | ListFilter | None = None
+        self._mode: (
+            _Renaming | FolderSearch | ProjectPicker | DatePicker | OptionsPanel | ListFilter | None
+        ) = None
 
     @property
     def plan(self) -> RunPlan:
@@ -151,8 +173,8 @@ class ReviewState:
                 self._press_while_choosing_project(key, picker)
             case DatePicker() as picker:
                 self._press_while_choosing_date(key, picker)
-            case ListFilter() as list_filter:
-                if not list_filter.press(key):
+            case (OptionsPanel() | ListFilter()) as mode:
+                if not mode.press(key):
                     self._mode = None
             case None:
                 return self._press_in_list(key)
@@ -178,6 +200,7 @@ class ReviewState:
             width=width,
             height=height,
             columns=SORT_COLUMNS if self._sorts else CLEAN_COLUMNS,
+            details_title=OPTIONS_TITLE if isinstance(self._mode, OptionsPanel) else DETAILS_TITLE,
         )
 
     # Keys
@@ -203,10 +226,8 @@ class ReviewState:
         match key:
             case "c":
                 self._problem = self._toggle_cleaning(index)
-            case "d":
-                self._problem = self._open_date_picker(index)
-            case "p" if self._planner.listings:
-                self._open_picker(index)
+            case "d" | "p" | "o":
+                self._problem = self._open_choices(key, index=index)
             case "space" if not is_untouched(self._decisions[index]):
                 self._skip_or_include(index)
             case "left" | "right":
@@ -260,6 +281,16 @@ class ReviewState:
                 self._mode = None
                 # Taking a project away says nothing about the next file
                 self._last_project = choice.name or self._last_project
+
+    def _open_choices(self, key: str, *, index: int) -> str | None:
+        """Open the dates, projects, or options of a file, or say why that is not possible."""
+        if key == "d":
+            return self._open_date_picker(index)
+        if key == "o":
+            return self._open_options(index)
+        if self._planner.listings:
+            self._open_picker(index)
+        return None
 
     def _open_date_picker(self, index: int) -> str | None:
         """List the dates of a file, or say why they cannot be read."""
@@ -318,6 +349,30 @@ class ReviewState:
             needs_download=self._planner.needs_download,
         )
 
+    def _open_options(self, index: int) -> str | None:
+        """List the options of a file, or say why its settings cannot be used."""
+        read = partial(self._file_settings, index)
+        try:
+            read()
+        except UnusableSettingsError as error:
+            return str(error)
+        self._mode = OptionsPanel(read=read, change=partial(self._change_settings, index))
+        return None
+
+    def _file_settings(self, index: int) -> FileSettings:
+        """Return the settings of a file as they are now."""
+        choices = self._choices[index]
+        return FileSettings(
+            config=self._planner.config_for(choices),
+            changed=choices.settings,
+            sources={
+                option: self._planner.setting_source(option.value, choices=choices)
+                for option in FileOption
+            },
+            is_cleaned=self._gets_clean_name(index),
+            has_project=choices.project_name is not None,
+        )
+
     # Changes
 
     def _change(self, index: int, choices: FileChoices) -> str | None:
@@ -342,15 +397,47 @@ class ReviewState:
         cleans = choices.typed_name is not None or not self._planner.cleans(index, choices)
         # Going back to the default follows the settings of the next project again
         is_default = cleans == self._planner.cleans(index, replace(choices, cleans=None))
-        problem = self._change(
-            index,
-            replace(
-                choices, cleans=None if is_default else cleans, typed_name=None, is_skipped=False
-            ),
+        return self._replace_typed_name(
+            index, replace(choices, cleans=None if is_default else cleans, is_skipped=False)
         )
-        if problem is None and choices.typed_name is not None:
-            self._replaced_names[index] = choices.typed_name
+
+    def _replace_typed_name(self, index: int, choices: FileChoices) -> str | None:
+        """Plan the name of a file instead of using a typed one, which editing offers again."""
+        typed_name = choices.typed_name
+        problem = self._change(index, replace(choices, typed_name=None))
+        if problem is None and typed_name is not None:
+            self._replaced_names[index] = typed_name
         return problem
+
+    def _change_settings(self, index: int, settings: ChangedSettings) -> str | None:
+        """Give a file other settings, or say why it keeps the ones it has."""
+        previous = self._choices[index]
+        if settings == previous.settings:
+            return None
+        choices = replace(previous, settings=settings, is_skipped=False)
+        if settings.user_terms != previous.settings.user_terms:
+            return self._match_again(index, choices)
+        if settings.overwrite_existing != previous.settings.overwrite_existing:
+            return self._change(index, choices)
+        return self._replace_typed_name(index, choices)
+
+    def _match_again(self, index: int, choices: FileChoices) -> str | None:
+        """Match a file to folders by other words, and keep the folder a person chose."""
+        problem = self._change(index, choices)
+        if problem is not None:
+            return problem
+        if choices.folder is None:
+            self._folder_places[index] = 0
+            return None
+        paths = self._folder_paths(index)
+        if choices.folder not in paths:
+            # Without this, the chosen folder could not be selected again
+            self._choices[index] = replace(
+                choices, found_folders=(*choices.found_folders, choices.folder)
+            )
+            paths = self._folder_paths(index)
+        self._folder_places[index] = paths.index(choices.folder)
+        return None
 
     def _rename(self, index: int, *, text: str, name: str) -> str | None:
         """Give a file the name a person accepted, or say why that is not possible.
@@ -526,7 +613,7 @@ class ReviewState:
             ),
             *(
                 FolderOption(label=self._labels.folder(folder, project=project), is_picked=True)
-                for folder in self._choices[index].found_folders
+                for folder in self._folder_paths(index)[len(self._plans[index].folders) : -1]
             ),
             FolderOption(label=STAY_HERE_LABEL),
         )
@@ -570,7 +657,7 @@ class ReviewState:
 
     def _details(self, *, rows: int) -> RenderableType:
         """Explain the selected file, below the field being typed in."""
-        if isinstance(self._mode, FolderSearch):
+        if isinstance(self._mode, FolderSearch | OptionsPanel):
             self._mode.rows = rows
             return self._mode
         index = self._selected_file
@@ -619,17 +706,10 @@ class ReviewState:
 
     def _key_line(self) -> str:
         """Name the keys that do something now."""
-        match self._mode:
-            case _Renaming():
-                return RENAME_KEYS
-            case FolderSearch():
-                return FIND_FOLDER_KEYS
-            case ProjectPicker():
-                return CHOOSE_PROJECT_KEYS
-            case DatePicker():
-                return CHOOSE_DATE_KEYS
-            case ListFilter():
-                return FILTER_KEYS
+        if isinstance(self._mode, OptionsPanel) and self._mode.is_typing:
+            return RENAME_KEYS
+        if self._mode is not None:
+            return _KEYS_WHILE_OPEN[type(self._mode)]
 
         index = self._selected_file
         return list_keys(

@@ -288,6 +288,8 @@ class Symbols:
     excluded: str
     bar_filled: str
     bar_empty: str
+    previous_value: str
+    next_value: str
 
 
 UNICODE_SYMBOLS = Symbols(
@@ -304,6 +306,8 @@ UNICODE_SYMBOLS = Symbols(
     excluded="○",
     bar_filled="━",
     bar_empty="─",
+    previous_value="‹",  # noqa: RUF001
+    next_value="›",  # noqa: RUF001
 )
 ASCII_SYMBOLS = Symbols(
     success="+",
@@ -319,6 +323,8 @@ ASCII_SYMBOLS = Symbols(
     excluded="o",
     bar_filled="=",
     bar_empty="-",
+    previous_value="<",
+    next_value=">",
 )
 
 

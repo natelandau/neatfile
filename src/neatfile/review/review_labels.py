@@ -38,6 +38,7 @@ RENAME_KEYS = "⏎ accept  esc cancel"
 FIND_FOLDER_KEYS = "⏎ choose  ↑↓ select  pgup pgdn page  esc cancel"
 CHOOSE_DATE_KEYS = "⏎ choose  ↑↓ select  type a date  esc cancel"
 CHOOSE_PROJECT_KEYS = "⏎ choose  ↑↓ select  type to narrow  esc cancel"
+CHOOSE_OPTIONS_KEYS = "↑↓ select  ←→ change  ⏎ type  r default  esc close"
 FILTER_KEYS = "⏎ keep filter  ↑↓ select  esc clear"
 FILE_HINT = "⏎ File {count}"
 RENAME_FILES_HINT = "⏎ Rename {count}"
@@ -46,6 +47,7 @@ NOTHING_INCLUDED_HINT = "⏎ Nothing included"
 CHOOSE_FOLDER_HINT = "←→ folder"
 FIND_FOLDER_HINT = "f find folder"
 CHOOSE_PROJECT_HINT = "p project"
+CHOOSE_OPTIONS_HINT = "o options"
 CLEAN_HINT = "c clean"
 CHOOSE_DATE_HINT = "d date"
 KEEP_NAME_HINT = "c keep name"
@@ -143,6 +145,7 @@ def list_keys(
         hints.extend([KEEP_NAME_HINT if is_cleaned else CLEAN_HINT, CHOOSE_DATE_HINT])
         if can_choose_project:
             hints.append(CHOOSE_PROJECT_HINT)
+        hints.append(CHOOSE_OPTIONS_HINT)
         if has_folder_choices:
             hints.append(CHOOSE_FOLDER_HINT)
         if not is_untouched(selected.decision):

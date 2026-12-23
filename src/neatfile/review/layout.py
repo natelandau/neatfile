@@ -122,6 +122,7 @@ class _TwoPanes:
     width: int
     height: int
     columns: ListColumns | None
+    details_title: str
 
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
         """Yield the panes, then the key line."""
@@ -234,8 +235,8 @@ class _TwoPanes:
         lines = console.render_lines(self.details, options.update(width=content_width, height=None))
         return [[margin, *line, margin] for line in lines]
 
-    @staticmethod
     def _details_pane(
+        self,
         *,
         console: Console,
         options: ConsoleOptions,
@@ -248,7 +249,7 @@ class _TwoPanes:
         return _pane(
             console=console,
             options=options,
-            title=DETAILS_TITLE,
+            title=self.details_title,
             subtitle=symbols_for(console).ellipsis if is_cut else None,
             content=content,
             width=width,
@@ -473,6 +474,7 @@ def two_panes(
     width: int,
     height: int,
     columns: ListColumns | None = None,
+    details_title: str = DETAILS_TITLE,
 ) -> RenderableType:
     """Show a list of files with the details of the selected one, side by side when there is room.
 
@@ -488,6 +490,7 @@ def two_panes(
         height (int): The rows of the screen.
         columns (ListColumns | None): How to show both names of each file, or None for a list with
             one name on each row.
+        details_title (str): What the details are about.
 
     Returns:
         RenderableType: A drawing of at most `width` by `height`, with the keys on its last line.
@@ -500,4 +503,5 @@ def two_panes(
         width=width,
         height=height,
         columns=columns,
+        details_title=details_title,
     )

@@ -182,8 +182,10 @@ class FilePlanner:
             UnusableProjectError: If the project cannot be used in this run.
         """
         match = self._match(index, choices)
-        matched = (folder.path for folder in match.folders)
-        return (*matched, *choices.found_folders, match.source.parent)
+        matched = tuple(folder.path for folder in match.folders)
+        # New match words can match a folder that a person found before
+        found = (folder for folder in choices.found_folders if folder not in matched)
+        return (*matched, *found, match.source.parent)
 
     def date_options(self, index: int, choices: FileChoices) -> tuple[DateOption, ...]:
         """Return the dates that a person can give a file.
