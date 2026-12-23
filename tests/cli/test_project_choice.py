@@ -67,15 +67,24 @@ def test_undo_reverses_both_projects(files, press_on_screen):
 def test_one_run_treats_each_file_its_own_way_and_undo_restores_them(
     files, create_file, project_roots, press_on_screen
 ):
-    """Verify one run can file, clean, and date files, and leave one alone."""
+    """Verify one run can file, clean, date, and set the options of files, and leave one alone."""
     untouched = create_file("damson 2024-02-01.txt", content="damson")
+    unmatched = create_file("elder qqq.txt", content="elder")
     date_keys = ("d", *"2025-03-31", "enter")
-    press_on_screen(*CHOOSE_HOME, "down", "c", "down", *date_keys, "enter")
+    option_keys = ("o", "down", "right", "down", "down", "enter", *"budget", "enter", "escape")
+    press_on_screen(
+        *CHOOSE_HOME,
+        *("down", "c", "down", *date_keys),
+        *("down", "down", *CHOOSE_HOME, *option_keys),
+        "enter",
+    )
 
-    assert run("process", *files, untouched) == 0
+    assert run("process", *files, untouched, unmatched) == 0
 
     folder = files[0].parent
     assert (project_roots["home"] / "Budget/budget-apple.txt").read_text() == "apple"
+    # The project separates words with a dash, and the name matches no folder
+    assert (project_roots["home"] / "Budget/elder qqq.txt").read_text() == "elder"
     assert {path.name: path.read_text() for path in folder.glob("*.txt")} == {
         "budget banana.txt": "banana",
         "2025-03-31 budget cherry.txt": "cherry",
@@ -84,6 +93,7 @@ def test_one_run_treats_each_file_its_own_way_and_undo_restores_them(
 
     assert run("undo", "--yes") == 0
     assert [file.read_text() for file in files] == ["apple", "banana", "cherry"]
+    assert unmatched.read_text() == "elder"
 
 
 def test_overwrite_rule_follows_the_files_project(files, project_roots, press_on_screen):

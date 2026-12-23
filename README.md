@@ -196,7 +196,7 @@ With `--yes`, or when the output goes to a file or a pipe, a file that matches t
 │                                                                              │
 │ 2 folders match equally                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-  ⏎ File 4  c keep name  d date  p project  ←→ folder  space skip  e rename
+  ⏎ File 4  c keep name  d date  p project  o options  ←→ folder  space skip
 ```
 
 Each row shows the original name and the new name of a file. `Where` shows its folder in the project. If a name is dim, the file does not get that name now. `sort` keeps every name, so it has no `New name` column until you change a name. `clean` has a `Status` column in place of `Where` until you choose a project for a file.
@@ -218,6 +218,7 @@ A filled circle (`●`) marks a file that changes, and an empty circle (`○`) m
 | `c` | Clean the name of the file, or keep its name |
 | `d` | [Choose the date](#choose-the-date-of-a-file) in the name |
 | `p` | [Choose the project](#choose-a-project-for-each-file) of the file, if your settings have projects |
+| `o` | [Change the options](#change-the-options-of-a-file) of the file, such as the case or the separator |
 | Left, Right | Choose a different folder for the file |
 | Space | Skip the file, or include it again |
 | `e` | Edit the new name |
@@ -227,7 +228,7 @@ A filled circle (`●`) marks a file that changes, and an empty circle (`○`) m
 
 The last line of the screen names the keys that you can use for the selected file. In a narrow terminal, it leaves some of them out.
 
-If you press `c` after you type a name with `e`, the file gets a clean name. To get your name back, press `e` and Enter.
+If you press `c` or change the case, separator, or date format after you type a name with `e`, neatfile replaces your name. To get your name back, press `e` and Enter.
 
 The last folder choice is `stay here`. The file gets its new name but stays in its folder. To leave the name alone too, press Space.
 
@@ -265,7 +266,7 @@ Type a part of a project's name to make the list shorter, then press Enter. The 
 -   Each file gets the name and date settings of its own project. `sort` keeps the name, unless you press `c`.
 -   To remove a project from a file, choose `no project`. The file then keeps its name and folder, except for changes that you made yourself. In `clean`, it gets its clean name.
 -   If no folder in the project matches, the file stays where it is. Press `f` to choose a folder.
--   A name, a date, or a choice that you make with `c` stays with the file when you choose a different project. A folder that you choose does not.
+-   A name, a date, an option, or a choice that you make with `c` stays with the file when you choose a different project. A folder that you choose does not.
 -   If a file has no project when the screen opens, all files are in one list. An `!` marks each file to look at before you press Enter. The details show the reason, such as equal matches, a date that can be read in two ways, or a name that is taken.
 -   If a project has an invalid setting or its folder is missing, the list shows the problem when you choose it. You can still use the other projects.
 -   In `clean`, the first project that you choose can start the download of the word-matching model. To stop the download, press Ctrl-C.
@@ -293,6 +294,37 @@ Select a date and press Enter. To use a different date, type it, such as `April 
 -   The date has the format and the position from the settings of the file. If the settings have no date format, it is written as `2025-04-03`.
 -   `no date` removes the date from the name.
 -   `default` gives the file the date that the settings say.
+
+### Change the options of a file
+
+Press `o` to change the options of one file. The other files keep their options, and your configuration file does not change.
+
+```text
+╭─ Options ────────────────────────────────────────────────────────────────────╮
+│   Case          lower           from project work                            │
+│ › Separator     ‹ underscore ›  changed                                      │
+│   Date format   %Y-%m-%d        from your settings                           │
+│   Match words   none            default                                      │
+│   Backup        keep one        default                                      │
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ↑↓ select  ←→ change  ⏎ type  r default  esc close
+```
+
+Each line shows the value of an option and its source: the default of neatfile, your settings, a project, or the command. `changed` marks a value that you changed for this file.
+
+| Option | Same as | How to change it |
+| --- | --- | --- |
+| Case | `--case` | Left, Right |
+| Separator | `--separator` | Left, Right |
+| Date format | `--date-format` | Press Enter, type the format, and press Enter. If you leave it empty, the file gets no date |
+| Match words | `--term` | Press Enter, type words with spaces between them, and press Enter |
+| Backup | `--overwrite` | Left, Right |
+
+-   The list shows each change immediately. Press Esc to close the options and keep the changes.
+-   To use the value from the settings again, select the option and press `r`.
+-   If a file has no change yet, an option changes only the name in dim text. To use that name, press `c`.
+-   Match words replace the words from `--term` and from your settings. neatfile then looks for matching folders again.
+-   The case, separator, and date format do not change the matching folders of a file.
 
 ## Use neatfile in scripts
 
