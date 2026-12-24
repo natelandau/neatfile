@@ -24,7 +24,7 @@ from neatfile.views.text import (
     symbols_for,
 )
 
-from .file_list import FileList, ListRow
+from .file_list import FileList, ListHeading, ListRow
 
 DETAILS_TITLE = "Details"
 SIDE_BY_SIDE_COLUMNS = 110
@@ -50,7 +50,8 @@ _TITLE_MARGIN = 6
 _HINT_GAP = re.compile(r" {2,}")
 # Stands between the keys that end the screen and those that change a file
 HINT_DIVIDER = "│"
-_HINT_KEY = re.compile(rf"(?:^|(?<=  ))[^ {HINT_DIVIDER}|]+")
+# The first word of a hint is its key, except in `type a date` and in the hint for two page keys
+_HINT_KEY = re.compile(rf"(?:^|(?<=  ))(?!type )(?:pgup pgdn|[^ {HINT_DIVIDER}|]+)")
 _KEYS_INDENT = "  "
 # Symbols in the title and key line that a terminal without Unicode cannot print
 _ASCII_REPLACEMENTS = str.maketrans(
@@ -131,7 +132,6 @@ class _TwoPanes:
     columns: ListColumns | None
     details_title: str
     is_details_active: bool
-    attention_group: str | None
 
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
         """Yield the panes, then the key line."""
@@ -217,13 +217,16 @@ class _TwoPanes:
                 selected=self.files.selected,
                 shows_notes=shows_notes,
                 widths=widths,
-                attention_group=self.attention_group,
                 symbols=symbols,
             )
             for entry in self.files.visible(line_count)
         )
         content = [
-            Segment.adjust_line_length(list(text.render(console)), content_width) for text in texts
+            # A text renders the styles of its parts only, so each line becomes a part of a new one
+            Segment.adjust_line_length(
+                list(Text().append_text(text).render(console)), content_width
+            )
+            for text in texts
         ]
         place, count = self.files.position
         return _pane(
@@ -366,8 +369,8 @@ def _column_titles(columns: ListColumns, *, widths: _ColumnWidths, symbols: Symb
         (NEW_NAME_TITLE, widths.new_name),
         (columns.place_title, widths.place),
     )
-    line = Text(" " * _ROW_MARKS_WIDTH)
-    line.append_text(
+    line = Text(" " * _ROW_MARKS_WIDTH, style="bold")
+    return line.append_text(
         _in_columns(
             [
                 (Text(shorten_middle(title, width, ellipsis=symbols.ellipsis)), width)
@@ -375,8 +378,6 @@ def _column_titles(columns: ListColumns, *, widths: _ColumnWidths, symbols: Symb
             ]
         )
     )
-    line.stylize("bold")
-    return line
 
 
 def _cells(entry: ListRow, *, widths: _ColumnWidths, symbols: Symbols) -> Text:
@@ -403,24 +404,23 @@ def _cells(entry: ListRow, *, widths: _ColumnWidths, symbols: Symbols) -> Text:
 
 
 def _entry_text(
-    entry: ListRow | str,
+    entry: ListRow | ListHeading | None,
     *,
     width: int,
     selected: int | None,
     shows_notes: bool,
     widths: _ColumnWidths | None,
-    attention_group: str | None,
     symbols: Symbols,
 ) -> Text:
     """Build one line of the list, `width` cells wide."""
-    if isinstance(entry, str):
-        heading = shorten_middle(display_text(entry), width - 2, ellipsis=symbols.ellipsis)
-        # The number of files follows the name of the group
-        needs_attention = entry.rpartition(" ")[0] == attention_group
-        # `Text.render` leaves out the style of a whole text, so this is the style of a part
-        return Text.assemble(
-            (f" {heading}", f"bold {ATTENTION_STYLE}" if needs_attention else "bold")
+    if entry is None:
+        return Text()
+    if isinstance(entry, ListHeading):
+        heading = shorten_middle(
+            display_text(f"{entry.group} {entry.count}"), width - 2, ellipsis=symbols.ellipsis
         )
+        style = f"bold {ATTENTION_STYLE}" if entry.needs_attention else "bold"
+        return Text(f" {heading}", style=style)
 
     is_selected = entry.index == selected
     line = Text.assemble(
@@ -504,7 +504,6 @@ def two_panes(
     columns: ListColumns | None = None,
     details_title: str = DETAILS_TITLE,
     is_details_active: bool = False,
-    attention_group: str | None = None,
 ) -> RenderableType:
     """Show a list of files with the details of the selected one, side by side when there is room.
 
@@ -522,7 +521,6 @@ def two_panes(
             one name on each row.
         details_title (str): What the details are about.
         is_details_active (bool): Whether the keys work in the details now, and not in the list.
-        attention_group (str | None): The group whose heading stands out, or None for no group.
 
     Returns:
         RenderableType: A drawing of at most `width` by `height`, with the keys on its last line.
@@ -537,5 +535,4 @@ def two_panes(
         columns=columns,
         details_title=details_title,
         is_details_active=is_details_active,
-        attention_group=attention_group,
     )

@@ -20,11 +20,12 @@ class ListKey(Enum):
     UNHANDLED = auto()
 
 
-_ENDING_KEYS = {
+_LIST_KEYS = {
     "a": ListKey.APPLY,
     "enter": ListKey.ACCEPT,
     "escape": ListKey.BACK,
     "q": ListKey.QUIT,
+    "/": ListKey.START_FILTERING,
 }
 
 
@@ -68,17 +69,12 @@ class ListFilter:
         if step is not None:
             self._files.move(step)
             return ListKey.HANDLED
-        match key:
-            case "escape" if self.text:
-                self.clear()
-            case "a" | "enter" | "escape" | "q":
-                return _ENDING_KEYS[key]
-            case "/":
-                self.open()
-                return ListKey.START_FILTERING
-            case _:
-                return ListKey.UNHANDLED
-        return ListKey.HANDLED
+        if key == "escape" and self.text:
+            self.clear()
+            return ListKey.HANDLED
+        if key == "/":
+            self.open()
+        return _LIST_KEYS.get(key, ListKey.UNHANDLED)
 
     def press(self, key: str) -> bool:
         """Change the filter, or the selection, with one key.

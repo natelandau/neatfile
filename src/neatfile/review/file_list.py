@@ -73,16 +73,33 @@ class ListRow:
     filter_names: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class ListHeading:
+    """Name a group of rows above its first one.
+
+    Attributes:
+        group (str): The name of the group.
+        count (int): How many rows of the group show.
+        needs_attention (bool): Whether to mark the heading, because a person must look closer.
+    """
+
+    group: str
+    count: int
+    needs_attention: bool = False
+
+
 class FileList:
     """Keep one row selected and in view while a person moves, filters, and changes files."""
 
-    def __init__(self, rows: Sequence[ListRow]):
+    def __init__(self, rows: Sequence[ListRow], *, attention_group: str | None = None) -> None:
         """Select the first row.
 
         Args:
             rows (Sequence[ListRow]): The rows in order, with the rows of each group together.
+            attention_group (str | None): The group a person must look closer at, if there is one.
         """
         self._rows = tuple(rows)
+        self._attention_group = attention_group
         self._filter_text = ""
         self._matching = self._rows
         # Survives a filter that matches nothing, so clearing the filter restores the selection
@@ -156,29 +173,35 @@ class FileList:
         self._rows = tuple(rows)
         self._show_matching(previous=previous, kept={row.index for row in self._matching})
 
-    def visible(self, height: int) -> tuple[ListRow | str, ...]:
+    def visible(self, height: int) -> tuple[ListRow | ListHeading | None, ...]:
         """Return the lines to show, scrolled so the selected row and its heading are among them.
 
         Args:
             height (int): The most lines to return.
 
         Returns:
-            tuple[ListRow | str, ...]: Rows, headings with the number of rows under them, and an
-                empty string between groups.
+            tuple[ListRow | ListHeading | None, ...]: Rows and headings, with None for the blank
+                line between groups.
         """
         if height <= 0 or not self._matching:
             return ()
 
-        lines: list[ListRow | str] = []
+        lines: list[ListRow | ListHeading | None] = []
         heading_places: list[int] = []
         selected_line = 0
         for group, group_rows in groupby(self._matching, key=lambda row: row.group):
             rows = tuple(group_rows)
             if lines:
-                lines.append("")
+                lines.append(None)
             if group:
                 heading_places.append(len(lines))
-                lines.append(f"{group} {len(rows)}")
+                lines.append(
+                    ListHeading(
+                        group=group,
+                        count=len(rows),
+                        needs_attention=group == self._attention_group,
+                    )
+                )
             for row in rows:
                 if row.index == self._last_selected:
                     selected_line = len(lines)

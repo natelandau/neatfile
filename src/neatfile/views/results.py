@@ -217,11 +217,11 @@ def _changed_heading(
 def _change_notes(report: _Report, change: ChangedFile) -> tuple[str, ...]:
     """List what to know about a change beyond its new name, before or after it is made."""
     if report.kind.is_prediction:
-        # Without a screen, only this line says that another folder matches as well
-        plan = change.file.plan
-        tie = LEFT_REASON_MESSAGES[LeftReason.FOLDERS_TIED].format(count=plan.tied_count)
         reasons = reason_lines(change.file, symbols=report.symbols)
-        return (tie, *reasons) if plan.tied_count else reasons
+        if not change.file.plan.tied_count:
+            return reasons
+        # Without a screen, only this line says that another folder matches as well
+        return (_left_reason(report, change.file, reason=LeftReason.FOLDERS_TIED), *reasons)
     return _outcome_lines(change)
 
 

@@ -22,6 +22,7 @@ from neatfile.views.text import (
     problem_text,
     shorten_around,
     shorten_middle,
+    shorten_styled,
     symbols_for,
 )
 
@@ -143,29 +144,32 @@ class FileSettings:
             return SETTINGS_SOURCE
         return NAMED_SOURCE.format(name=name_source(source))
 
-    def matches_nothing(self, option: FileOption) -> bool:
-        """Report whether an option holds changed words that match no folder.
+    def warning(self, option: FileOption) -> str | None:
+        """Say what a person must know about a value they changed.
 
         Args:
             option (FileOption): The option.
 
         Returns:
-            bool: True only for match words that a person changed.
+            str | None: The warning, or None when the value works.
         """
         has_changed_words = option is FileOption.MATCH_WORDS and self.sources[option] is None
-        return has_changed_words and not self.has_match
+        return NO_MATCH_WARNING if has_changed_words and not self.has_match else None
 
-    def remark(self, option: FileOption) -> str:
-        """Say where the value of an option comes from, and if changed words match nothing.
+    def remark(self, option: FileOption) -> Text:
+        """Say where the value of an option comes from, with any warning about it.
 
         Args:
             option (FileOption): The option.
 
         Returns:
-            str: The text, safe to print.
+            Text: The remark, safe to print.
         """
-        source = self.source(option)
-        return f"{source}, {NO_MATCH_WARNING}" if self.matches_nothing(option) else source
+        is_changed = self.sources[option] is None
+        remark = Text.assemble((self.source(option), CHANGE_STYLE if is_changed else "dim"))
+        if (warning := self.warning(option)) is not None:
+            remark.append(f", {warning}", style="dim")
+        return remark
 
 
 class OptionsPanel:
@@ -294,7 +298,9 @@ class OptionsPanel:
         fixed_widths = [cell_len(values[option]) for option in shown if option in _VALUES]
         narrowest = max([_NARROWEST_VALUE, *fixed_widths])
         # A long date format or many words give way to what the line says about them
-        widest = max(room - len(_GAP) - max(map(cell_len, remarks.values())), narrowest)
+        widest = max(
+            room - len(_GAP) - max(remark.cell_len for remark in remarks.values()), narrowest
+        )
         value_width = min(max(map(cell_len, values.values())), widest)
         for option in shown[self._top : self._top + height]:
             is_selected = option is self._selected
@@ -314,17 +320,14 @@ class OptionsPanel:
             line.append_text(shown_value)
             remark, width = remarks[option], room - value_width - len(_GAP)
             if is_selected and self.takes_text:
-                with_hint = f"{remark}, {EDIT_HINT}"
-                if cell_len(with_hint) <= width:
+                with_hint = Text.assemble(remark, (f", {EDIT_HINT}", "dim"))
+                if with_hint.cell_len <= width:
                     remark = with_hint
-                elif not settings.matches_nothing(option):
+                elif settings.warning(option) is None:
                     # The last line of the screen names the key too, but nothing repeats a warning
-                    remark = EDIT_HINT
-            remark = shorten_middle(remark, width, ellipsis=symbols.ellipsis)
-            shown_remark = Text(f"{_GAP}{remark}", style="dim")
-            if settings.sources[option] is None:
-                shown_remark.highlight_words([CHANGED_SOURCE], style=f"not dim {CHANGE_STYLE}")
-            line.append_text(shown_remark)
+                    remark = Text.assemble((EDIT_HINT, "dim"))
+            line.append(_GAP)
+            line.append_text(shorten_styled(remark, width, ellipsis=symbols.ellipsis))
             yield line
 
     def _field(self, typed: TextInput, *, width: int, symbols: Symbols) -> Text:

@@ -1,6 +1,6 @@
 """Plan every change of a run without prompting or touching the disk."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
@@ -29,7 +29,7 @@ from neatfile.views.progress import track
 from .cleaning import clean_name, find_date_text, parse_date_option
 from .file_dates import fallback_file_date
 from .identify_files import FoundFiles, find_processable_files
-from .sorting import match_folders, prepare_model
+from .sorting import folders_matching_name, match_folders, prepare_model
 
 READING_LABEL = "Reading names"
 
@@ -72,7 +72,7 @@ def _find_tied_folders(
 
 
 def _put_folders_of_terms_first(
-    folders: tuple[FolderChoice, ...], *, tied_count: int, by_name: tuple[FolderChoice, ...]
+    folders: tuple[FolderChoice, ...], *, tied_count: int, name_paths: Collection[Path]
 ) -> tuple[FolderChoice, ...]:
     """Order tied folders so those that only the extra terms match come first.
 
@@ -82,12 +82,11 @@ def _put_folders_of_terms_first(
     Args:
         folders (tuple[FolderChoice, ...]): Matching folders, the tied ones first.
         tied_count (int): How many folders tie.
-        by_name (tuple[FolderChoice, ...]): The folders that match the filename without the terms.
+        name_paths (Collection[Path]): The folders that match the filename without the terms.
 
     Returns:
         tuple[FolderChoice, ...]: The folders in their new order.
     """
-    name_paths = {folder.path for folder in by_name}
     tied = sorted(folders[:tied_count], key=lambda folder: folder.path in name_paths)
     return (*tied, *folders[tied_count:])
 
@@ -229,8 +228,11 @@ def plan_file(
         matches = match_folders(file=file, project=project, user_terms=config.user_terms)
         folders, tied_count = _find_tied_folders(matches, current_folder=source.parent)
         if tied_count and config.user_terms:
-            by_name = match_folders(file=file, project=project, user_terms=())
-            folders = _put_folders_of_terms_first(folders, tied_count=tied_count, by_name=by_name)
+            folders = _put_folders_of_terms_first(
+                folders,
+                tied_count=tied_count,
+                name_paths=folders_matching_name(file, project=project),
+            )
     needs_folder = mode.sorts and not folders
 
     suggested_name = ""

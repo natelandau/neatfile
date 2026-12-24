@@ -19,13 +19,16 @@ class ClosingKeys:
 
     Attributes:
         message (str | None): What to tell the person, until the next key.
-        is_asking (bool): Whether the next key answers if the person wants to quit.
     """
 
     def __init__(self) -> None:
         """Start without a message."""
         self.message: str | None = None
-        self.is_asking = False
+
+    @property
+    def is_asking(self) -> bool:
+        """Report whether the next key answers if the person wants to quit."""
+        return self.message == QUIT_QUESTION
 
     def press(self, key: ListKey, *, can_apply: bool, has_changes: bool) -> ScreenOutcome | None:
         """End the review for a key, or say why it goes on.
@@ -49,7 +52,6 @@ class ClosingKeys:
                 return ScreenOutcome.CLOSE
             case ListKey.QUIT:
                 self.message = QUIT_QUESTION
-                self.is_asking = True
         return None
 
     def answer(self, key: str) -> ScreenOutcome | None:
@@ -62,5 +64,4 @@ class ClosingKeys:
             ScreenOutcome | None: How the screen closes, or None to stay open.
         """
         self.message = None
-        self.is_asking = False
         return ScreenOutcome.CLOSE if key == "y" else None

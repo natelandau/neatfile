@@ -392,7 +392,9 @@ def test_selected_option_is_visible_on_the_smallest_screen(review, project_roots
 
     select_option(state, place)
 
-    assert UNICODE_SYMBOLS.selected in details(state, width=60, height=16)
+    assert UNICODE_SYMBOLS.selected in details(
+        state, width=MIN_SCREEN_COLUMNS, height=MIN_SCREEN_ROWS
+    )
 
 
 def test_problem_and_field_are_visible_on_the_smallest_screen(review):
@@ -401,6 +403,6 @@ def test_problem_and_field_are_visible_on_the_smallest_screen(review):
 
     set_text(state, DATE_FORMAT, "")
 
-    shown = details(state, width=60, height=16)
+    shown = details(state, width=MIN_SCREEN_COLUMNS, height=MIN_SCREEN_ROWS)
     assert "--date" in shown
     assert UNICODE_SYMBOLS.selected in shown

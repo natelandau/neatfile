@@ -20,11 +20,6 @@ class DateSource(StrEnum):
     MODIFIED = "modified"
     PERSON = "person"
 
-    @property
-    def is_timestamp(self) -> bool:
-        """Report whether the date is a file timestamp rather than a date read from content."""
-        return self in {DateSource.CREATED, DateSource.MODIFIED}
-
 
 @dataclass(frozen=True)
 class FileDate:

@@ -8,7 +8,7 @@ from rich.text import Text
 
 from neatfile.utils.strings import comparable_text
 from neatfile.utils.text import display_text
-from neatfile.views.text import problem_text, shorten_middle, symbols_for
+from neatfile.views.text import ATTENTION_STYLE, problem_text, shorten_middle, symbols_for
 
 from .file_list import list_step, scroll_top
 from .text_input import TextInput
@@ -159,7 +159,7 @@ class SearchList[T]:
             yield message
 
         if not self._found:
-            yield Text(self._nothing_found_message, style="yellow")
+            yield Text(self._nothing_found_message, style=ATTENTION_STYLE)
             return
         shown = self._found[self._top : self._top + self._shown_count]
         for place, entry in enumerate(shown, start=self._top):

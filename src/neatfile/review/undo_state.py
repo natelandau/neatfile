@@ -20,7 +20,7 @@ from .file_details import EditedField, ProblemDetails, SizedDetails, TextDetails
 from .file_list import FileList, ListRow
 from .layout import HINT_DIVIDER, details_rows, two_panes
 from .list_filter import NO_NAME_MATCHES_MESSAGE, ListFilter, ListKey
-from .review_labels import FILTER_KEYS, title_with_filter
+from .review_labels import CLEAR_FILTER_HINT, FILTER_HINT, FILTER_KEYS, title_with_filter
 from .screen_model import ScreenOutcome
 from .undo_details import UndoDetails
 
@@ -251,9 +251,9 @@ class UndoState:
             hints.append(REMOVE_HINT.format(count=removed_count))
         hints.extend([QUIT_HINT, HINT_DIVIDER])
         if self._filter.text:
-            hints.append("esc clear filter")
+            hints.append(CLEAR_FILTER_HINT)
         selected = self._list.selected
         if selected is not None and outcomes[selected] in _SPACE_HINTS:
             hints.append(_SPACE_HINTS[outcomes[selected]])
-        hints.append("/ filter")
+        hints.append(FILTER_HINT)
         return "  ".join(hints)

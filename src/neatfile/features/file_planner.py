@@ -114,18 +114,8 @@ class FilePlanner:
         """
         return FileChoices(project_name=None if plan.project is None else plan.project.name)
 
-    def settings_for(self, project_name: str | None) -> Settings:
-        """Return the settings that apply to a file.
-
-        Args:
-            project_name (str | None): The file's project, or None for no project.
-
-        Returns:
-            Settings: The settings.
-
-        Raises:
-            UnusableSettingsError: If the settings cannot be used in this run.
-        """
+    def _settings_for(self, project_name: str | None) -> Settings:
+        """Return the settings of a project, or of files without one, before a person changes any."""
         if project_name is not None:
             return self._catalog.settings_for(project_name)
         # Only `clean` uses the settings of a project without filing into it
@@ -147,7 +137,7 @@ class FilePlanner:
         Raises:
             UnusableSettingsError: If the settings for the file cannot be used in this run.
         """
-        config = choices.settings.apply_to(self.settings_for(choices.project_name).config)
+        config = choices.settings.apply_to(self._settings_for(choices.project_name).config)
         if config.date_format or choices.date is None or choices.date is NoDate.NO_DATE:
             return config
         return replace(config, date_format=DEFAULT_DATE_FORMAT)
@@ -167,7 +157,7 @@ class FilePlanner:
         """
         if getattr(choices.settings, name) is not None:
             return None
-        return self.settings_for(choices.project_name).origins[name][-1]
+        return self._settings_for(choices.project_name).origins[name][-1]
 
     def effective_settings(self, index: int, choices: FileChoices) -> frozenset[str]:
         """Return the settings that can change the name or folder of a file, so a screen offers no others.
@@ -339,7 +329,7 @@ class FilePlanner:
 
     def _unassigned(self, source: Path) -> FilePlan:
         """Plan a file that a person took out of the project the run gave it."""
-        config = self.settings_for(None).config
+        config = self._settings_for(None).config
         rules = unassigned_name_rules(
             config=config, options=self._options, cleans=self._mode.cleans
         )

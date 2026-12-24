@@ -42,6 +42,8 @@ CHOOSE_DATE_KEYS = "⏎ choose  ↑↓ select  type a date  esc cancel"
 CHOOSE_PROJECT_KEYS = "⏎ choose  ↑↓ select  type to narrow  esc cancel"
 CHANGE_OPTION_KEYS = "⏎ keep  ↑↓ select  ←→ change  r default  esc cancel"
 EDIT_OPTION_KEYS = "⏎ keep  ↑↓ select  → edit  r default  esc cancel"
+CLEAR_FILTER_HINT = "esc clear filter"
+FILTER_HINT = "/ filter"
 FILTER_KEYS = "⏎ keep filter  ↑↓ select  esc clear"
 APPLY_HINT = "a apply {count}"
 CHOOSE_FOLDER_HINT = "←→ folder"
@@ -138,7 +140,7 @@ def list_keys(
     hints = [APPLY_HINT.format(count=change_count)] if change_count else []
     hints.extend([QUIT_HINT, HINT_DIVIDER])
     if is_filtered:
-        hints.append("esc clear filter")
+        hints.append(CLEAR_FILTER_HINT)
     if selected is not None:
         hints.extend([KEEP_NAME_HINT if is_cleaned else CLEAN_HINT, CHOOSE_DATE_HINT])
         if can_choose_project:
@@ -151,7 +153,7 @@ def list_keys(
         hints.append(RENAME_HINT)
         if selected.plan.project is not None:
             hints.append(FIND_FOLDER_HINT)
-    hints.append("/ filter")
+    hints.append(FILTER_HINT)
     return "  ".join(hints)
 
 
