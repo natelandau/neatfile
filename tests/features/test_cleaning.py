@@ -4,7 +4,6 @@ import os
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime
-from pathlib import Path
 
 import pytest
 from datefind import FoundDate
@@ -20,7 +19,8 @@ from neatfile.features.cleaning import (
     portable_name,
     written_date,
 )
-from neatfile.models import DateSource, File, FileDate, NameWords
+from neatfile.models import DateSource, FileDate, NameWords
+from neatfile.models.file import split_extension
 from neatfile.utils.strings import truncate_to_bytes
 
 
@@ -33,10 +33,10 @@ def _planned_name(
     fallback_date: Callable[[], FileDate] | None = None,
 ) -> str:
     """Return the cleaned filename for `name`, split into stem and suffix the way neatfile does."""
-    file = File(Path(name))
+    stem, suffix = split_extension(name)
     cleaned = clean_name(
-        stem=file.stem,
-        suffix=file.suffix,
+        stem=stem,
+        suffix=suffix,
         config=config,
         override_date=override_date,
         date_only=date_only,

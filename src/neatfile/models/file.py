@@ -1,4 +1,4 @@
-"""File model."""
+"""Split filenames into stem and extension."""
 
 import functools
 import re
@@ -31,20 +31,3 @@ def split_extension(name: str) -> tuple[str, str]:
     if _EXTENSION_PATTERN.fullmatch(path.suffix):
         return path.stem, path.suffix
     return name, ""
-
-
-class File:
-    """Track a file's current location and its planned name, so callers can preview a rename before applying it."""
-
-    def __init__(self, path: Path) -> None:
-        self.path = path
-        self.name = path.name
-        self.stem, self.suffix = split_extension(self.name)
-
-        self.new_stem = self.stem
-        self.new_suffix = self.suffix
-
-    @property
-    def new_name(self) -> str:
-        """Return the filename, stem plus suffix, the file will have after the change is applied."""
-        return f"{self.new_stem}{self.new_suffix}"

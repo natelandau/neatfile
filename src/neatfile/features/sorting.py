@@ -9,13 +9,11 @@ from typing import TYPE_CHECKING, NamedTuple
 from nclutils import pp
 
 from neatfile.constants import MATCHING_STOPWORDS
-from neatfile.models import File, Folder, MatchResult, Project
+from neatfile.models import Folder, MatchResult, NameWords, Project
 from neatfile.models.plan import FolderChoice
 from neatfile.utils.strings import (
-    remove_inner_apostrophes,
     strip_special_chars,
     strip_stopwords,
-    tokenize_string,
 )
 from neatfile.utils.text import display_text
 
@@ -288,21 +286,31 @@ def _match_by_jd_number(terms: tuple[str, ...], project: Project) -> Folder | No
     return None
 
 
-def _tokens_to_match(file: File, *, user_terms: tuple[str, ...]) -> list[str]:
-    """Return the words of a file's new name, and any extra terms, that say what it is about."""
-    tokens = [*tokenize_string(remove_inner_apostrophes(file.new_stem)), *user_terms]
-    return strip_stopwords(strip_special_chars(tokens), stopwords=MATCHING_STOPWORDS)
+def _token_lists_to_match(words: NameWords, *, user_terms: tuple[str, ...]) -> list[list[str]]:
+    """Return the ways to read a name, each with the extra terms, that say what a file is about.
+
+    Joined words are read whole as well as split, because a name such as `YouTube` loses its meaning
+    in parts.
+    """
+    terms = strip_stopwords(strip_special_chars([*user_terms]), stopwords=MATCHING_STOPWORDS)
+    whole = strip_stopwords([*words.whole], stopwords=MATCHING_STOPWORDS)
+    split = strip_stopwords([*words.split], stopwords=MATCHING_STOPWORDS)
+    token_lists = [[*whole, *terms]]
+    # Without words of its own, the split reading would score the extra terms alone as a perfect match
+    if split and split != whole:
+        token_lists.append([*split, *terms])
+    return token_lists
 
 
 def _rank_folders(
-    file: File, *, project: Project, user_terms: tuple[str, ...]
+    words: NameWords, *, project: Project, user_terms: tuple[str, ...]
 ) -> list[MatchResult]:
     """Rank the project folders that match a file, best first.
 
-    Process the file name into searchable tokens and match against project folders. First attempt to match by Johnny Decimal number if using a JD project, which gives one match with a perfect score. Then find matching folders based on semantic similarity between tokens.
+    First attempt to match by Johnny Decimal number if using a JD project, which gives one match with a perfect score. Then find matching folders based on semantic similarity between tokens, and keep the best score that any reading of the name gives a folder.
 
     Args:
-        file (File): The file object to find matching folders for.
+        words (NameWords): The words of the filename.
         project (Project): The project whose folders are candidates.
         user_terms (tuple[str, ...]): Extra terms to match alongside the filename.
 
@@ -310,15 +318,19 @@ def _rank_folders(
         list[MatchResult]: Matching folders, best score first. Empty when no folder matches.
     """
     if jd_match := _match_by_jd_number(terms=user_terms, project=project):
-        pp.trace(display_text(f"SORT: '{file.stem}' matched by jd number: {jd_match.path}"))
+        pp.trace(display_text(f"SORT: {words.whole} matched by jd number: {jd_match.path}"))
         return [MatchResult(jd_match, 1.0, {jd_match.number or ""})]
 
-    tokens_to_match = _tokens_to_match(file, user_terms=user_terms)
-    pp.trace(display_text(f"SORT: '{file.new_name}' tokens to match: {tokens_to_match}"))
-
-    return _find_matching_folders(
-        filename_tokens=tokens_to_match, folders=project.matchable_folders
-    )
+    best: dict[Path, MatchResult] = {}
+    for tokens in _token_lists_to_match(words, user_terms=user_terms):
+        pp.trace(display_text(f"SORT: tokens to match: {tokens}"))
+        for match in _find_matching_folders(
+            filename_tokens=tokens, folders=project.matchable_folders
+        ):
+            known = best.get(match.folder.path)
+            if known is None or match.score > known.score:
+                best[match.folder.path] = match
+    return sorted(best.values(), key=lambda match: match.score, reverse=True)
 
 
 def needs_model(*, project: Project, user_terms: tuple[str, ...]) -> bool:
@@ -358,12 +370,12 @@ def prepare_model(*, project: Project, user_terms: tuple[str, ...]) -> None:
 
 
 def match_folders(
-    file: File, *, project: Project, user_terms: tuple[str, ...]
+    words: NameWords, *, project: Project, user_terms: tuple[str, ...]
 ) -> tuple[FolderChoice, ...]:
     """List every project folder that matches a file, so a caller can plan or review the choice without prompting.
 
     Args:
-        file (File): The file object to find matching folders for.
+        words (NameWords): The words of the filename.
         project (Project): The project whose folders are candidates.
         user_terms (tuple[str, ...]): Extra terms to match alongside the filename.
 
@@ -376,32 +388,30 @@ def match_folders(
             score=match.score,
             matched_terms=tuple(sorted(match.matched_terms)),
         )
-        for match in _rank_folders(file=file, project=project, user_terms=user_terms)
+        for match in _rank_folders(words, project=project, user_terms=user_terms)
     )
 
 
-def folders_matching_name(file: File, *, project: Project) -> frozenset[Path]:
+def folders_matching_name(words: NameWords, *, project: Project) -> frozenset[Path]:
     """Find the project folders that a filename matches without extra terms.
 
     Use this in place of `match_folders` when only the folders matter. It leaves out the work of
     describing each match, which adds up over the files of a large run.
 
     Args:
-        file (File): The file object to find matching folders for.
+        words (NameWords): The words of the filename.
         project (Project): The project whose folders are candidates.
 
     Returns:
         frozenset[Path]: The resolved paths of the matching folders.
     """
-    scored = _score_folders(
-        _tokens_to_match(file, user_terms=()),
-        project.matchable_folders,
-        threshold=MATCH_THRESHOLD,
-    )
-    if scored is None:
-        return frozenset()
-    return frozenset(
-        folder.resolved_path
-        for folder, score in zip(scored.index.folders, scored.folders, strict=True)
-        if score >= MATCH_THRESHOLD
-    )
+    matching: set[Path] = set()
+    for tokens in _token_lists_to_match(words, user_terms=()):
+        scored = _score_folders(tokens, project.matchable_folders, threshold=MATCH_THRESHOLD)
+        if scored is not None:
+            matching.update(
+                folder.resolved_path
+                for folder, score in zip(scored.index.folders, scored.folders, strict=True)
+                if score >= MATCH_THRESHOLD
+            )
+    return frozenset(matching)

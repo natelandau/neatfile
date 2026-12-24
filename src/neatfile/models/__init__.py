@@ -1,7 +1,6 @@
 """Models for neatfile."""
 
 from .choices import ChangedSettings, DateChoice, FileChoices, NoDate, PlannedChange
-from .file import File
 from .plan import (
     ChangedFile,
     DateSource,
@@ -27,7 +26,6 @@ __all__ = [
     "DateSource",
     "Decision",
     "FailedFile",
-    "File",
     "FileChoices",
     "FileDate",
     "FilePlan",

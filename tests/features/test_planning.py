@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from neatfile.config import Config, RunOptions
-from neatfile.constants import FolderType, Mode, ProjectType
+from neatfile.constants import FolderType, Mode, ProjectType, Separator, TransformCase
 from neatfile.features import (
     build_run_plan,
     build_unassigned_plan,
@@ -419,3 +419,122 @@ def test_unassigned_files_carry_a_suggested_clean_name(
     )
 
     assert plan.files[0].suggested_name == expected
+
+
+def _plan_into(
+    name: str, *, folders: tuple[str, ...], mode: Mode, config: Config, tmp_path: Path
+) -> FilePlan:
+    """Plan one file against real folders with the similarity model.
+
+    Returns:
+        FilePlan: The plan of the file.
+    """
+    root = tmp_path / "project"
+    for folder in folders:
+        (root / folder).mkdir(parents=True)
+    file = tmp_path / "originals" / name
+    file.touch()
+    project = Project(
+        name="project",
+        path=root,
+        depth=1,
+        project_type=ProjectType.FOLDER,
+        strip_stopwords=True,
+    )
+    return build_run_plan(
+        mode=mode, config=config, options=RunOptions(files=(file,)), project=project
+    ).files[0]
+
+
+@pytest.mark.parametrize(
+    ("name", "mode", "settings", "best"),
+    [
+        pytest.param(
+            "quarterly budget report.pdf",
+            Mode.PROCESS,
+            {"transform_case": TransformCase.CAMELCASE},
+            "Budget Reports",
+            id="camelcase-setting",
+        ),
+        pytest.param(
+            "quarterly budget report.pdf",
+            Mode.PROCESS,
+            {"separator": Separator.NONE},
+            "Budget Reports",
+            id="no-separator",
+        ),
+        pytest.param(
+            "quarterlyBudgetReport.pdf",
+            Mode.PROCESS,
+            {"transform_case": TransformCase.LOWER},
+            "Budget Reports",
+            id="arrives-joined",
+        ),
+        pytest.param(
+            "quarterlyBudgetReport.pdf", Mode.SORT, {}, "Budget Reports", id="sort-keeps-the-name"
+        ),
+        pytest.param("YouTube upload.pdf", Mode.SORT, {}, "YouTube", id="folder-in-one-word"),
+        pytest.param(
+            "statement 2024-03-01.pdf",
+            Mode.PROCESS,
+            {"date_format": "%Y-%m-%d", "transform_case": TransformCase.CAMELCASE},
+            "2024",
+            id="year-folder",
+        ),
+    ],
+)
+def test_joined_words_match_folders(name, mode, settings, best, default_config, tmp_path):
+    """Verify a file finds its folder however its words are joined."""
+    plan = _plan_into(
+        name,
+        folders=("Budget Reports", "YouTube", "2024", "Recipes"),
+        mode=mode,
+        config=replace(default_config, **settings),
+        tmp_path=tmp_path,
+    )
+
+    assert [folder.path.name for folder in plan.folders][:1] == [best]
+
+
+@pytest.mark.parametrize(
+    ("name", "folder"),
+    [
+        pytest.param("dentist bill March 2024.pdf", "March", id="removed-date"),
+        pytest.param("the of.txt", "Budget Reports", id="filler-words"),
+        pytest.param("TheOf.txt", "Budget Reports", id="joined-filler-words"),
+    ],
+)
+def test_words_that_say_nothing_match_no_folder(name, folder, default_config, tmp_path):
+    """Verify a removed date and filler words cannot choose a folder."""
+    plan = _plan_into(
+        name, folders=(folder,), mode=Mode.PROCESS, config=default_config, tmp_path=tmp_path
+    )
+
+    assert plan.folders == ()
+
+
+def test_term_alone_is_no_perfect_match_for_joined_filler_words(default_config, tmp_path):
+    """Verify a name that splits into filler words counts against the score of a term."""
+    plan = _plan_into(
+        "TheOf.txt",
+        folders=("Budget",),
+        mode=Mode.PROCESS,
+        config=replace(default_config, user_terms=("budget",)),
+        tmp_path=tmp_path,
+    )
+
+    assert plan.folders[0].score < 1.0
+
+
+def test_folder_of_a_term_comes_first_for_a_joined_name(default_config, tmp_path):
+    """Verify a tie puts the folder that only the term matches before one the joined name matches."""
+    plan = _plan_into(
+        "acmeInvoice final draft.pdf",
+        folders=("Invoices", "Recipes"),
+        mode=Mode.SORT,
+        config=replace(default_config, user_terms=("recipe",)),
+        tmp_path=tmp_path,
+    )
+
+    assert plan.tied_count == 2
+    assert [folder.path.name for folder in plan.folders] == ["Recipes", "Invoices"]

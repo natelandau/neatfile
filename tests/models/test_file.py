@@ -1,10 +1,8 @@
-"""Tests for the File model."""
-
-from pathlib import Path
+"""Tests for splitting filenames."""
 
 import pytest
 
-from neatfile.models.file import File
+from neatfile.models.file import split_extension
 
 
 @pytest.mark.parametrize(
@@ -27,9 +25,6 @@ from neatfile.models.file import File
         ("notes 3.5 2024.txt", "notes 3.5 2024", ".txt"),
     ],
 )
-def test_file_splits_compound_extensions(tmp_path: Path, name: str, stem: str, suffix: str) -> None:
+def test_split_extension_keeps_compound_extensions(name: str, stem: str, suffix: str) -> None:
     """Verify the stem and suffix keep compound extensions together."""
-    file = File(tmp_path / name)
-    assert file.stem == stem
-    assert file.suffix == suffix
-    assert file.new_name == name
+    assert split_extension(name) == (stem, suffix)
