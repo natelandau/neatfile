@@ -20,7 +20,7 @@ from neatfile.features.cleaning import (
     portable_name,
     written_date,
 )
-from neatfile.models import DateSource, File, FileDate
+from neatfile.models import DateSource, File, FileDate, NameWords
 from neatfile.utils.strings import truncate_to_bytes
 
 
@@ -483,6 +483,110 @@ def test_clean_name_reports_removed_words(
     )
 
     assert cleaned.removed_words == expected
+
+
+@pytest.mark.parametrize(
+    ("stem", "date_only", "settings", "whole", "split"),
+    [
+        pytest.param(
+            "quarterly budget",
+            False,
+            {"transform_case": TransformCase.CAMELCASE},
+            ("quarterly", "budget"),
+            ("quarterly", "budget"),
+            id="camelcase-setting",
+        ),
+        pytest.param(
+            "quarterly budget",
+            False,
+            {"separator": Separator.NONE},
+            ("quarterly", "budget"),
+            ("quarterly", "budget"),
+            id="no-separator",
+        ),
+        pytest.param(
+            "quarterlyBudget",
+            False,
+            {"transform_case": TransformCase.LOWER},
+            ("quarterlyBudget",),
+            ("quarterly", "Budget"),
+            id="arrives-joined",
+        ),
+        pytest.param(
+            "CEO YouTube",
+            False,
+            {"match_case_list": ("YouTube",)},
+            ("CEO", "YouTube"),
+            ("CEO", "YouTube"),
+            id="protected-words-stay-whole",
+        ),
+        pytest.param(
+            "acmeFinanceReport",
+            False,
+            {"stopwords": ("finance",)},
+            ("acmeFinanceReport",),
+            ("acme", "Report"),
+            id="removed-part",
+        ),
+        pytest.param(
+            "dentist bill March 2024",
+            False,
+            {},
+            ("dentist", "bill"),
+            ("dentist", "bill"),
+            id="date-left-out",
+        ),
+        pytest.param(
+            "statement 2024-03-01",
+            False,
+            {"date_format": "%Y-%m-%d"},
+            ("statement", "2024", "03", "01"),
+            ("statement", "2024", "03", "01"),
+            id="date-of-the-new-name",
+        ),
+        pytest.param(
+            "the statement 2024-03-01",
+            True,
+            {"date_format": "%Y-%m-%d"},
+            ("the", "statement", "2024", "03", "01"),
+            ("the", "statement", "2024", "03", "01"),
+            id="date-only",
+        ),
+        pytest.param("the of", False, {}, ("the", "of"), (), id="only-filler-words"),
+        pytest.param(
+            "2024-03-01",
+            False,
+            {},
+            ("2024", "03", "01"),
+            ("2024", "03", "01"),
+            id="original-name-kept",
+        ),
+        pytest.param(
+            " ".join(["word"] * 100 + ["budget"]),
+            False,
+            {},
+            ("word",) * 100 + ("budget",),
+            ("word",) * 100 + ("budget",),
+            id="shortened-name",
+        ),
+    ],
+)
+def test_clean_name_reports_words(
+    default_config: Config,
+    stem: str,
+    date_only: bool,
+    settings: dict[str, object],
+    whole: tuple[str, ...],
+    split: tuple[str, ...],
+) -> None:
+    """Verify the kept words do not depend on how the new name joins them."""
+    config = replace(default_config, strip_stopwords=True, **settings)
+
+    cleaned = clean_name(
+        stem=stem, suffix=".txt", config=config, override_date=None, date_only=date_only
+    )
+
+    assert cleaned.words == NameWords(whole=whole, split=split)
 
 
 @pytest.mark.parametrize(

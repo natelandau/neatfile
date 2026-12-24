@@ -18,7 +18,7 @@ from .plan import (
 )
 from .project import Folder, Project
 
-from .match import MatchResult  # isort: skip
+from .match import MatchResult, NameWords  # isort: skip
 
 __all__ = [
     "ChangedFile",
@@ -35,6 +35,7 @@ __all__ = [
     "FolderChoice",
     "LeftReason",
     "MatchResult",
+    "NameWords",
     "NoDate",
     "PlannedChange",
     "PlannedDate",

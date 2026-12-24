@@ -18,6 +18,7 @@ from neatfile.constants import (
     Separator,
 )
 from neatfile.models.file import split_extension
+from neatfile.models.match import NameWords
 from neatfile.models.plan import DateSource, FileDate, PlannedDate
 from neatfile.utils.strings import (
     byte_length,
@@ -291,7 +292,57 @@ def _filename_stopwords(config: Config) -> frozenset[str]:
     return frozenset((FILENAME_STOPWORDS | added) - protected)
 
 
-def _clean_tokens(stem: str, *, config: Config) -> tuple[list[str], tuple[str, ...]]:
+def _match_case_words(config: Config) -> tuple[str, ...]:
+    """Return `match_case_list` in the form that filename words have.
+
+    Words never keep an inner apostrophe, so entries such as "McDonald's" must drop theirs to match.
+    """
+    return tuple(remove_inner_apostrophes(word) for word in config.match_case_list)
+
+
+def _split_into_words(stem: str) -> list[str]:
+    """Return the words of a stem, without separators and other special characters."""
+    return strip_special_chars(tokenize_string(remove_inner_apostrophes(stem)))
+
+
+def name_words(stem: str, *, config: Config) -> NameWords:
+    """List every word of a name that is not cleaned, so it can be matched to folders.
+
+    Args:
+        stem (str): The stem to read.
+        config (Config): The settings that hold `match_case_list`, whose words are never split.
+
+    Returns:
+        NameWords: The words.
+    """
+    whole = _split_into_words(stem)
+    split = split_camel_case(string_list=whole, match_case_list=_match_case_words(config))
+    return NameWords(whole=tuple(whole), split=tuple(split))
+
+
+def _kept_words(tokens: list[str], *, config: Config) -> NameWords:
+    """Describe the words that cleaning keeps, before their case changes and they are joined.
+
+    A part of a joined word that is a stopword is left out, because it would be removed as a word
+    of its own.
+    """
+    split = split_camel_case(string_list=tokens, match_case_list=_match_case_words(config))
+    if config.strip_stopwords:
+        split, _ = split_stopwords(
+            tokens=split,
+            stopwords=_filename_stopwords(config),
+            protected_words=PROTECTED_CAPITALIZED_WORDS,
+        )
+    return NameWords(whole=tuple(tokens), split=tuple(split))
+
+
+def _with_date_words(words: NameWords, *, new_date: str) -> NameWords:
+    """Return `words` with the parts of the date in the new name, so folders named for a year match."""
+    date_words = tuple(_split_into_words(new_date))
+    return NameWords(whole=(*words.whole, *date_words), split=(*words.split, *date_words))
+
+
+def _clean_tokens(stem: str, *, config: Config) -> tuple[list[str], tuple[str, ...], NameWords]:
     """Split a stem into words and normalize them according to the settings.
 
     Args:
@@ -299,19 +350,13 @@ def _clean_tokens(stem: str, *, config: Config) -> tuple[list[str], tuple[str, .
         config (Config): The settings that control each transformation.
 
     Returns:
-        tuple[list[str], tuple[str, ...]]: The cleaned words, ready to join, and empty when nothing
-            survives cleaning; and the lowercase filler words that stopword removal dropped, in
-            name order.
+        tuple[list[str], tuple[str, ...], NameWords]: The cleaned words, ready to join, and empty
+            when nothing survives cleaning; the lowercase filler words that stopword removal
+            dropped, in name order; and the kept words as they were written.
     """
-    # Tokens never keep an inner apostrophe, so entries such as "McDonald's" must drop theirs to match
-    match_case_list: tuple[str, ...] = tuple(
-        remove_inner_apostrophes(word) for word in config.match_case_list
-    )
-    tokens: list[str] = tokenize_string(remove_inner_apostrophes(stem))
-    pp.trace(f"CLEAN (tokenize): {tokens}")
-
-    tokens = strip_special_chars(tokens)
-    pp.trace(f"CLEAN (strip special chars): {tokens}")
+    match_case_list: tuple[str, ...] = _match_case_words(config)
+    tokens: list[str] = _split_into_words(stem)
+    pp.trace(f"CLEAN (split into words): {tokens}")
 
     if config.split_words:
         tokens = split_camel_case(string_list=tokens, match_case_list=match_case_list)
@@ -330,13 +375,15 @@ def _clean_tokens(stem: str, *, config: Config) -> tuple[list[str], tuple[str, .
             tokens = kept
         pp.trace(f"CLEAN (strip stopwords): {tokens}")
 
+    words = _kept_words(tokens, config=config)
+
     tokens = transform_case(tokens=tokens, case_style=config.transform_case)
     pp.trace(f"CLEAN (transform case): {tokens}")
 
     tokens = match_case(tokens=tokens, match_case_list=match_case_list)
     pp.trace(f"CLEAN (match case): {tokens}")
 
-    return tokens, removed_words
+    return tokens, removed_words, words
 
 
 def _add_date(stem: str, *, new_date: str, separator: str, insert_location: InsertLocation) -> str:
@@ -416,13 +463,17 @@ def portable_name(name: str) -> str | None:
 
 @dataclass(frozen=True)
 class CleanedName:
-    """Hold what cleaning planned for a filename and how it got there."""
+    """Hold what cleaning planned for a filename and how it got there.
+
+    `words` are the words that cleaning kept, whatever case and separator the new stem has.
+    """
 
     stem: str
     suffix: str
     separator: str
     date: PlannedDate | None
     removed_words: tuple[str, ...]
+    words: NameWords
 
 
 def clean_name(
@@ -457,8 +508,8 @@ def clean_name(
         adds_date (bool, optional): Whether to add a date. Pass False to only remove the one in the name.
 
     Returns:
-        CleanedName: The planned stem and suffix, the separator used, the date added, and the filler
-            words removed.
+        CleanedName: The planned stem and suffix, the separator used, the date added, the filler
+            words removed, and the words kept.
     """
     is_dotfile: bool = stem.startswith(".")
     # A dotfile's leading dot is neither a word separator nor part of the words, so set it aside
@@ -490,8 +541,10 @@ def clean_name(
     )
 
     removed_words: tuple[str, ...] = ()
-    if not date_only:
-        tokens, removed_words = _clean_tokens(stem=new_stem, config=config)
+    if date_only:
+        words = name_words(new_stem, config=config)
+    else:
+        tokens, removed_words, words = _clean_tokens(stem=new_stem, config=config)
         new_stem = join_tokens(tokens=tokens, case_style=config.transform_case, separator=separator)
 
     lowered_suffix: str = suffix.lower()
@@ -511,12 +564,14 @@ def clean_name(
             separator=separator,
             insert_location=config.insert_location,
         )
+        words = _with_date_words(words, new_date=new_date)
         pp.trace(display_text(f"CLEAN (add date): {new_stem}"))
 
     # A date format can write only characters that make no name, such as a slash or two dots
     if not _WINDOWS_INVALID_CHARACTERS.sub("", new_stem).strip(". "):
         new_stem = stem
         planned_date = None
+        words = name_words(stem, config=config)
         pp.trace(display_text(f"CLEAN (empty name): keeping {stem}"))
     elif is_dotfile:
         new_stem = f".{new_stem}"
@@ -531,7 +586,12 @@ def clean_name(
             NAME_TOO_LONG_MESSAGE.format(name=display_text(name), max_bytes=MAX_FILENAME_BYTES)
         )
         return CleanedName(
-            stem=stem, suffix=suffix, separator=separator, date=None, removed_words=()
+            stem=stem,
+            suffix=suffix,
+            separator=separator,
+            date=None,
+            removed_words=(),
+            words=name_words(stem, config=config),
         )
 
     if name != new_name:
@@ -545,4 +605,5 @@ def clean_name(
         separator=separator,
         date=planned_date,
         removed_words=removed_words,
+        words=words,
     )
