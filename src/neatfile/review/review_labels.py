@@ -7,7 +7,9 @@ from neatfile.utils.paths import display_path
 from neatfile.views.result_trees import count_files, folder_label
 from neatfile.views.results import NAME_UNCHANGED_MESSAGE, reason_lines
 
+from .closing_keys import QUIT_HINT
 from .file_list import ListRow
+from .layout import HINT_DIVIDER
 from .project_picker import NO_PROJECT_LABEL
 
 WORTH_A_LOOK_GROUP = "Worth a look"
@@ -38,14 +40,16 @@ RENAME_KEYS = "⏎ accept  esc cancel"
 FIND_FOLDER_KEYS = "⏎ choose  ↑↓ select  pgup pgdn page  esc cancel"
 CHOOSE_DATE_KEYS = "⏎ choose  ↑↓ select  type a date  esc cancel"
 CHOOSE_PROJECT_KEYS = "⏎ choose  ↑↓ select  type to narrow  esc cancel"
+CHANGE_OPTION_KEYS = "⏎ keep  ↑↓ select  ←→ change  r default  esc cancel"
+EDIT_OPTION_KEYS = "⏎ keep  ↑↓ select  → edit  r default  esc cancel"
+CLEAR_FILTER_HINT = "esc clear filter"
+FILTER_HINT = "/ filter"
 FILTER_KEYS = "⏎ keep filter  ↑↓ select  esc clear"
-FILE_HINT = "⏎ File {count}"
-RENAME_FILES_HINT = "⏎ Rename {count}"
-APPLY_HINT = "⏎ Apply {count}"
-NOTHING_INCLUDED_HINT = "⏎ Nothing included"
+APPLY_HINT = "a apply {count}"
 CHOOSE_FOLDER_HINT = "←→ folder"
 FIND_FOLDER_HINT = "f find folder"
 CHOOSE_PROJECT_HINT = "p project"
+CHOOSE_OPTIONS_HINT = "o options"
 CLEAN_HINT = "c clean"
 CHOOSE_DATE_HINT = "d date"
 KEEP_NAME_HINT = "c keep name"
@@ -79,8 +83,7 @@ def opening_group(file: ResolvedFile) -> str:
     if not file.changes:
         return NO_CHANGE_GROUP
     has_two_dates = plan.date is not None and plan.date.other_reading is not None
-    is_uncertain = plan.tied_count > 0 or has_two_dates or has_name_clash(file)
-    return WORTH_A_LOOK_GROUP if is_uncertain else READY_GROUP
+    return WORTH_A_LOOK_GROUP if has_two_dates or has_name_clash(file) else READY_GROUP
 
 
 def is_untouched(decision: Decision) -> bool:
@@ -114,7 +117,6 @@ def name_when_included(file: ResolvedFile) -> str:
 def list_keys(
     *,
     change_count: int,
-    apply_hint: str,
     is_filtered: bool,
     selected: ResolvedFile | None,
     has_folder_choices: bool,
@@ -124,8 +126,7 @@ def list_keys(
     """Name the keys that do something in the list.
 
     Args:
-        change_count (int): How many files Enter changes.
-        apply_hint (str): What Enter does, with a place for the count.
+        change_count (int): How many files change.
         is_filtered (bool): Whether a filter hides files.
         selected (ResolvedFile | None): The selected file, or None when no file can be changed.
         has_folder_choices (bool): Whether the selected file can go to more than one folder.
@@ -133,16 +134,18 @@ def list_keys(
         is_cleaned (bool): Whether the selected file gets a clean name.
 
     Returns:
-        str: The hints, with two spaces between them.
+        str: The hints, with two spaces between them and a divider after those that end the review.
     """
-    hints = [apply_hint.format(count=change_count) if change_count else NOTHING_INCLUDED_HINT]
+    # A narrow terminal leaves out the last hints, so the ways to end the review come first
+    hints = [APPLY_HINT.format(count=change_count)] if change_count else []
+    hints.extend([QUIT_HINT, HINT_DIVIDER])
     if is_filtered:
-        # First, because without it the only way out that a narrow terminal names is to quit
-        hints.append("esc clear filter")
+        hints.append(CLEAR_FILTER_HINT)
     if selected is not None:
         hints.extend([KEEP_NAME_HINT if is_cleaned else CLEAN_HINT, CHOOSE_DATE_HINT])
         if can_choose_project:
             hints.append(CHOOSE_PROJECT_HINT)
+        hints.append(CHOOSE_OPTIONS_HINT)
         if has_folder_choices:
             hints.append(CHOOSE_FOLDER_HINT)
         if not is_untouched(selected.decision):
@@ -150,7 +153,7 @@ def list_keys(
         hints.append(RENAME_HINT)
         if selected.plan.project is not None:
             hints.append(FIND_FOLDER_HINT)
-    hints.extend(["/ filter", "q quit"])
+    hints.append(FILTER_HINT)
     return "  ".join(hints)
 
 
@@ -222,7 +225,6 @@ class ReviewLabels:
         Returns:
             ListRow: The row.
         """
-        date = file.plan.date
         changes = file.changes
         current_name = file.plan.source.name
         new_name = file.destination.name if file.included else name_when_included(file)
@@ -248,7 +250,6 @@ class ReviewLabels:
             project=project,
             needs_attention=needs_attention,
             date_text=file.plan.date_text if file.included else "",
-            is_date_uncertain=date is not None and date.source.is_timestamp,
             filter_names=(current_name, new_name),
         )
 

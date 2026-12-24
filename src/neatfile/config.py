@@ -8,6 +8,7 @@ import re
 import tomllib
 from collections import ChainMap
 from dataclasses import dataclass, fields
+from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -216,6 +217,9 @@ _PROJECT_KEYS = ("path", "depth", "type")
 _PROJECT_LABEL_KEY = "name"
 NO_DATE_FORMAT_MESSAGE = "{flag} needs a date format."
 ADD_DATE_FORMAT_HELP = "Add one to the command, such as -f %Y-%m-%d"
+WRITABLE_DATE_FORMAT = "a date format that this computer can write, such as %Y-%m-%d"
+# Two-digit month and day give the longest output of formats such as `%m%d%y`
+_SAMPLE_DATE = datetime(2000, 12, 31)  # noqa: DTZ001
 UNREADABLE_DATE_MESSAGE = "--date cannot be {date}."
 PROJECT_NOT_FOUND_MESSAGE = "There is no project named {project_name}."
 
@@ -283,6 +287,30 @@ def _to_str(sourced: _SourcedValue) -> str:
         return sourced.value
     msg = "text in quotes"
     raise _InvalidValueError(msg)
+
+
+def write_sample_date(date_format: str) -> str:
+    """Write a date the way a format says, to see what a file gets before planning any name.
+
+    Args:
+        date_format (str): The format.
+
+    Returns:
+        str: The date.
+
+    Raises:
+        ValueError: If the system cannot use the format, as Windows cannot with `%Q`.
+    """
+    return _SAMPLE_DATE.strftime(date_format)
+
+
+def _to_date_format(sourced: _SourcedValue) -> str:
+    text = _to_str(sourced)
+    try:
+        write_sample_date(text)
+    except ValueError as e:
+        raise _InvalidValueError(WRITABLE_DATE_FORMAT) from e
+    return text
 
 
 def _to_str_tuple(sourced: _SourcedValue) -> tuple[str, ...]:
@@ -356,7 +384,7 @@ _to_transform_case = _enum_converter(TransformCase)
 _SCALAR_CONVERTERS: dict[str, Callable[[_SourcedValue], object]] = {
     "date_fallback": _to_date_fallback,
     "date_first": _to_date_first,
-    "date_format": _to_str,
+    "date_format": _to_date_format,
     "ignore_dotfiles": _to_bool,
     "ignore_file_regex": _to_regex,
     "insert_location": _to_insert_location,

@@ -13,6 +13,8 @@ from neatfile.models import FolderChoice, LeftReason, ResolvedFile
 from neatfile.utils.text import display_text
 from neatfile.views.results import DATE_SOURCE_MESSAGES, LEFT_REASON_MESSAGES, reason_lines
 from neatfile.views.text import (
+    ATTENTION_STYLE,
+    CHANGE_STYLE,
     Symbols,
     bar,
     name_with_date,
@@ -246,7 +248,10 @@ class FileDetails(SizedDetails):
         if not self.file.changes:
             return [*rows, ("After", Text("no change"))]
 
-        rows.append(("After", name_with_date(self.file.destination.name, date_text=plan.date_text)))
+        after = name_with_date(self.file.destination.name, date_text=plan.date_text)
+        if self.file.destination.name != plan.source.name:
+            after.stylize_before(CHANGE_STYLE)
+        rows.append(("After", after))
         if plan.date is not None and self.file.holds_planned_date:
             source = DATE_SOURCE_MESSAGES[plan.date.source]
             rows.append(("Date", Text(f"{plan.date.value.isoformat()}, from {source}")))
@@ -281,7 +286,7 @@ class FileDetails(SizedDetails):
         """Return the lines for some reasons, or none without reasons."""
         if not reasons:
             return []
-        text = Text("\n".join(reasons), style="yellow", overflow="fold")
+        text = Text("\n".join(reasons), style=ATTENTION_STYLE, overflow="fold")
         return console.render_lines(text, options)
 
     def _folder_section(

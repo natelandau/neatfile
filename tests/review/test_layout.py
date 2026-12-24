@@ -7,6 +7,7 @@ from rich.cells import cell_len
 from rich.console import Console
 
 from neatfile.review import FileList, ListColumns, ListRow, two_panes
+from neatfile.review.layout import HINT_DIVIDER
 
 FIRST_HINT = "⏎ File 6"
 KEYS = f"{FIRST_HINT}   ←→ folder  space skip  e rename  f find folder  / filter  q quit"
@@ -152,11 +153,14 @@ def test_long_names_keep_both_ends():
     assert ".pdf" in row
 
 
-def test_keys_that_do_not_fit_are_dropped_whole():
-    """Verify a narrow screen drops the last hints and never cuts one in half."""
+@pytest.mark.parametrize("encoding", ["utf-8", "ascii"])
+@pytest.mark.parametrize("dropped", [["x" * 60], [HINT_DIVIDER, "x" * 60]])
+def test_keys_that_do_not_fit_are_dropped_whole(dropped, encoding):
+    """Verify a narrow screen drops the last hints, with a divider that nothing follows."""
     hints = ["enter apply", "space skip", "q quit"]
+    keys = "  ".join([*hints, *dropped])
 
-    lines = draw(files=make_files(), width=60, height=16, keys="  ".join([*hints, "x" * 60]))
+    lines = draw(files=make_files(), width=60, height=16, keys=keys, encoding=encoding)
 
     assert lines[-1].strip().split("  ") == hints
 

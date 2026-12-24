@@ -111,7 +111,7 @@ neatfile process --project=work ~/Downloads
 
 If the files belong to different projects, leave out `--project`. Then you [choose a project for each file](#choose-a-project-for-each-file) on the review screen.
 
-neatfile opens the [review screen](#the-review-screen) with every planned change. No file changes until you press Enter. Then neatfile reports what it did:
+neatfile opens the [review screen](#the-review-screen) with every planned change. No file changes until you press `a`. Then neatfile reports what it did:
 
 ```console
 ✓ 4 files filed in work
@@ -173,16 +173,18 @@ With `--yes`, or when the output goes to a file or a pipe, a file that matches t
 ```text
 ╭─ work · 5 files ─────────────────────────────────────────────────────────────╮
 │      Original                   New name                   Where             │
-│ Worth a look 2                                                               │
+│ Worth a look 1                                                               │
 │   ●! Invoice ACME 3-3-25.pdf    2025-03-03-in…acme-2.pdf   finance/invoices  │
-│ › ●  invoice budget.pdf         ~2025-11-20-i…budget.pdf   finance/budgets   │
 │                                                                              │
-│ Ready 2                                                                      │
+│ Ready 3                                                                      │
+│ › ●  invoice budget.pdf         2025-11-20-in…-budget.pdf  finance/budgets   │
 │   ●  Invoice ACME…3 2025.pdf    2025-03-03-in…e-acme.pdf   finance/invoices  │
-│   ●  New campaign assets.zip    ~2025-11-20-n…assets.zip   marketing/c…aigns │
+│   ●  New campaign assets.zip    2025-11-20-ne…-assets.zip  marketing/c…aigns │
 │                                                                              │
 │ No folder found, will stay put 1                                             │
 │   ○  IMG_4431.jpg               2025-11-20-img-4431.jpg                      │
+│                                                                              │
+│                                                                              │
 ╰───────────────────────────────────────────────────────────────────── 2 of 5 ─╯
 ╭─ Details ────────────────────────────────────────────────────────────────────╮
 │ Now      invoice budget.pdf                                                  │
@@ -193,41 +195,43 @@ With `--yes`, or when the output goes to a file or a pipe, a file that matches t
 │   finance/invoices  ━━━━━━━━━─  invoices                                     │
 │   finance           ━━━━──────  finance                                      │
 │   stay here                                                                  │
-│                                                                              │
-│ 2 folders match equally                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-  ⏎ File 4  c keep name  d date  p project  ←→ folder  space skip  e rename
+  a apply 4  q quit  │  c keep name  d date  p project  o options  ←→ folder
 ```
 
 Each row shows the original name and the new name of a file. `Where` shows its folder in the project. If a name is dim, the file does not get that name now. `sort` keeps every name, so it has no `New name` column until you change a name. `clean` has a `Status` column in place of `Where` until you choose a project for a file.
 
 The list has these groups:
 
--   `Worth a look`: neatfile made a choice that can be wrong. Two or more folders match equally, a date can be read in two ways, or the name is already taken. If you press Enter, these files change too, and a file with equal matches goes to the first folder.
--   `Ready`: the change is clear.
+-   `Worth a look`: neatfile made a choice that can be wrong. A date can be read in two ways, or the name is already taken. If you press `a`, these files change too.
+-   `Ready`: the change is clear. If more than one folder matches, the file goes to the first one in the details. Press Left or Right to choose a different one.
 -   `No folder found, will stay put`: no folder matches the name. The file stays as it is. Press `f` to choose a folder, or `c` to clean its name in its own folder.
 -   `No change needed`: the file already has the right name and folder. You can still change it.
 -   `Not found`: a path in your command does not exist.
 
-A filled circle (`●`) marks a file that changes, and an empty circle (`○`) marks a file that does not. In these groups, an `!` means that the name was taken, so the file gets a number or replaces an existing file. After you move a file to a different project, an `!` marks each file to look at, and the details show the reason. A `~` before a date means that the date comes from the created or modified date of the file, because neatfile found no better one.
+A filled circle (`●`) marks a file that changes, and an empty circle (`○`) marks a file that does not. In these groups, an `!` means that the name was taken, so the file gets a number or replaces an existing file. After you move a file to a different project, an `!` marks each file to look at, and the details show the reason. If the name has no date, neatfile uses the created or modified date of the file. The details show where the date comes from.
 
 | Key | Action |
 | --- | --- |
 | Up, Down, or `k`, `j` | Select a file. Page Up and Page Down move one page |
-| Enter | Apply every included change, also for files that a filter hides |
+| `a` | Apply every included change, also for files that a filter hides |
+| `q` | Close the screen and change nothing. If you changed something on the screen, neatfile asks first. Press `y` to quit |
 | `c` | Clean the name of the file, or keep its name |
 | `d` | [Choose the date](#choose-the-date-of-a-file) in the name |
 | `p` | [Choose the project](#choose-a-project-for-each-file) of the file, if your settings have projects |
+| `o` | [Change the options](#change-the-options-of-a-file) of the file, such as the case or the separator |
 | Left, Right | Choose a different folder for the file |
 | Space | Skip the file, or include it again |
 | `e` | Edit the new name |
 | `f` | Search for a folder in the project. Type words from its path, select it with Up, Down, Page Up, or Page Down, and press Enter |
 | `/` | Show only the files whose old or new name contains the text that you type |
-| `q`, Esc | Close the screen and change nothing. If a filter is on, Esc clears the filter first. |
+| Esc | Clear the filter, if one is on |
+
+Enter and Esc never close the screen. When you choose or type something, such as a project, a date, or a name, Enter keeps your choice and Esc drops it. Both keys then go back to the list.
 
 The last line of the screen names the keys that you can use for the selected file. In a narrow terminal, it leaves some of them out.
 
-If you press `c` after you type a name with `e`, the file gets a clean name. To get your name back, press `e` and Enter.
+If you press `c` or change the case, separator, or date format after you type a name with `e`, neatfile replaces your name. To get your name back, press `e` and Enter.
 
 The last folder choice is `stay here`. The file gets its new name but stays in its folder. To leave the name alone too, press Space.
 
@@ -265,8 +269,8 @@ Type a part of a project's name to make the list shorter, then press Enter. The 
 -   Each file gets the name and date settings of its own project. `sort` keeps the name, unless you press `c`.
 -   To remove a project from a file, choose `no project`. The file then keeps its name and folder, except for changes that you made yourself. In `clean`, it gets its clean name.
 -   If no folder in the project matches, the file stays where it is. Press `f` to choose a folder.
--   A name, a date, or a choice that you make with `c` stays with the file when you choose a different project. A folder that you choose does not.
--   If a file has no project when the screen opens, all files are in one list. An `!` marks each file to look at before you press Enter. The details show the reason, such as equal matches, a date that can be read in two ways, or a name that is taken.
+-   A name, a date, an option, or a choice that you make with `c` stays with the file when you choose a different project. A folder that you choose does not.
+-   If a file has no project when the screen opens, all files are in one list. An `!` marks each file to look at before you press `a`. The details show the reason, such as a date that can be read in two ways, or a name that is taken.
 -   If a project has an invalid setting or its folder is missing, the list shows the problem when you choose it. You can still use the other projects.
 -   In `clean`, the first project that you choose can start the download of the word-matching model. To stop the download, press Ctrl-C.
 
@@ -293,6 +297,38 @@ Select a date and press Enter. To use a different date, type it, such as `April 
 -   The date has the format and the position from the settings of the file. If the settings have no date format, it is written as `2025-04-03`.
 -   `no date` removes the date from the name.
 -   `default` gives the file the date that the settings say.
+
+### Change the options of a file
+
+Press `o` to change the options of one file. The other files keep their options, and your configuration file does not change.
+
+```text
+╭─ Options ────────────────────────────────────────────────────────────────────╮
+│   Case            lower           from project work                          │
+│ › Separator       ‹ underscore ›  changed                                    │
+│   Date format     %Y-%m-%d        from your settings                         │
+│   Match words     none            default                                    │
+╰──────────────────────────────────────────────────────────────────────────────╯
+  ⏎ keep  ↑↓ select  ←→ change  r default  esc cancel
+```
+
+The list has only the options that can change the selected file. For example, match words need a project, and `Existing target` shows only if there is such a file.
+
+Each line shows the value of an option and its source: the default of neatfile, your settings, a project, an environment variable, or the command. `changed` marks a value that you changed for this file.
+
+| Option | Same as | How to change it |
+| --- | --- | --- |
+| Case | `--case` | Left, Right |
+| Separator | `--separator` | Left, Right |
+| Date format | `--date-format` | Press Right, type the format, and press Enter. If you leave it empty, the file gets only a date that you choose with `d` |
+| Match words | `--term` | Press Right, type words with spaces between them, and press Enter |
+| Existing target | `--overwrite` | Left, Right. The existing target is a different file that already has the new name in the new folder. `back up, then replace` keeps a copy of that file, and `replace, no backup` does not |
+
+-   The list shows each change immediately. Press Enter to keep the changes, or Esc to drop them. Both keys close the options.
+-   To use the value from the settings again, select the option and press `r`.
+-   If a file has no change yet, an option changes only the name in dim text. To use that name, press `c`.
+-   Match words replace the words from `--term` and from your settings. neatfile then looks for matching folders again. If folders match equally, a folder that only your words match comes first.
+-   The case, separator, and date format do not change the matching folders of a file.
 
 ## Use neatfile in scripts
 
@@ -592,14 +628,14 @@ neatfile undo --dry-run
 neatfile history
 ```
 
-The undo screen lists the files of the last run. Press Enter to put them back, or `q` to close the screen and change nothing. Press Space to keep a file as it is now. When you then press Enter, that file leaves the undo journal, so undo cannot put it back later.
+The undo screen lists the files of the last run. Press `a` to put them back, or `q` to close the screen and change nothing. Press Space to keep a file as it is now. When you then press `a`, that file leaves the undo journal, so undo cannot put it back later.
 
 If a run replaced an existing file and kept a backup, undo also moves the backup back. If another file already has that path, the backup stays where it is and undo shows its path.
 
 Undo never overwrites or deletes a file. In these cases it leaves the file alone and shows the reason:
 
 -   Another file has the original name. Move the other file, then run `neatfile undo` again.
--   The folder of the renamed file is missing, for example because its drive is not connected. Bring the folder back, then run `neatfile undo` again. If the folder is gone, select each waiting file on the undo screen and press Space to let it go. Then press Enter one time to remove all of these files from the journal, so that undo can reach older runs. If many files wait for a folder, it is quicker to bring the folder back.
+-   The folder of the renamed file is missing, for example because its drive is not connected. Bring the folder back, then run `neatfile undo` again. If the folder is gone, select each waiting file on the undo screen and press Space to let it go. Then press `a` one time to remove all of these files from the journal, so that undo can reach older runs. If many files wait for a folder, it is quicker to bring the folder back.
 -   The renamed file is not at its path, but its folder exists. The file leaves the journal, because undo cannot find it.
 
 While files of a run wait for a name or a folder, the next `neatfile undo` works on that run again before it goes to an older one.
@@ -610,7 +646,7 @@ The journal is at `$XDG_STATE_HOME/neatfile/undo-journal.jsonl`. If `XDG_STATE_H
 
 ## Caveats
 
-`neatfile` is built for my own personal use. While this CLI is thoroughly tested, I make no warranties for any data loss or other issues that result from use. Read the review screen before you press Enter, and use `--dry-run` before you use `--yes`.
+`neatfile` is built for my own personal use. While this CLI is thoroughly tested, I make no warranties for any data loss or other issues that result from use. Read the review screen before you press `a`, and use `--dry-run` before you use `--yes`.
 
 ## Contributing
 

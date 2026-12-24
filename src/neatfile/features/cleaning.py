@@ -3,13 +3,12 @@
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import datetime
 from typing import assert_never
 
 from datefind import FoundDate, find_date
 from nclutils import pp
 
-from neatfile.config import Config
+from neatfile.config import Config, write_sample_date
 from neatfile.constants import (
     FILENAME_STOPWORDS,
     PROTECTED_CAPITALIZED_WORDS,
@@ -37,9 +36,6 @@ from neatfile.utils.text import display_text
 
 _SEPARATOR_RUN = f"[{re.escape(''.join(SEPARATOR_CHARACTERS))}]*"
 _SHORT_DIGIT_RUN = re.compile(r"\d{4,7}")
-# Two-digit month and day give the longest output of formats such as `%m%d%y`
-_SAMPLE_DATE = datetime(2000, 12, 31)  # noqa: DTZ001
-
 # Writes a date that a person chose when the settings add none
 DEFAULT_DATE_FORMAT = "%Y-%m-%d"
 
@@ -74,7 +70,7 @@ def _reads_short_digit_dates(config: Config) -> bool:
     """
     if config.short_digit_dates:
         return True
-    return _SHORT_DIGIT_RUN.fullmatch(_SAMPLE_DATE.strftime(config.date_format)) is not None
+    return _SHORT_DIGIT_RUN.fullmatch(write_sample_date(config.date_format)) is not None
 
 
 def _first_date(text: str, *, config: Config) -> FoundDate | None:
@@ -517,8 +513,10 @@ def clean_name(
         )
         pp.trace(display_text(f"CLEAN (add date): {new_stem}"))
 
-    if not new_stem:
+    # A date format can write only characters that make no name, such as a slash or two dots
+    if not _WINDOWS_INVALID_CHARACTERS.sub("", new_stem).strip(". "):
         new_stem = stem
+        planned_date = None
         pp.trace(display_text(f"CLEAN (empty name): keeping {stem}"))
     elif is_dotfile:
         new_stem = f".{new_stem}"

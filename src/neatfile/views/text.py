@@ -20,6 +20,12 @@ UNDER_A_MINUTE_AGO = "less than a minute ago"
 # A log is read in an editor or a pager, so it may be wider than a terminal
 MIN_LOG_WIDTH = 80
 
+# Each color of a screen has one meaning, so a person learns where to look. The date in a name is
+# also cyan, because a wrong one is easy to miss.
+ACTIVE_STYLE = "cyan"
+CHANGE_STYLE = "green"
+ATTENTION_STYLE = "yellow"
+
 
 def output_width(console: Console) -> int:
     """Say how many columns a report may use, so a log never has a name cut short.
@@ -176,14 +182,13 @@ def shorten_around(text: Text, place: int, width: int, *, ellipsis: str = "…")
     return Text.assemble(before, after)
 
 
-def name_with_date(name: str, *, date_text: str, uncertain_mark: str = "") -> Text:
+def name_with_date(name: str, *, date_text: str) -> Text:
     """Color the date in a filename, because a wrong date is easy to miss.
 
     Args:
         name (str): The filename.
         date_text (str): The date as written in the name, or an empty string. A name a person
             edited may not hold it, and then nothing is colored.
-        uncertain_mark (str): What to put before the date, if anything.
 
     Returns:
         Text: The name, safe to print.
@@ -193,9 +198,7 @@ def name_with_date(name: str, *, date_text: str, uncertain_mark: str = "") -> Te
     if not date_text or place < 0:
         return shown
     end = place + len(date_text)
-    return Text.assemble(
-        shown[:place], (f"{uncertain_mark}{shown.plain[place:end]}", "cyan"), shown[end:]
-    )
+    return Text.assemble(shown[:place], (shown.plain[place:end], "cyan"), shown[end:])
 
 
 def describe_age(ran_at: datetime, *, now: datetime) -> str:
@@ -288,6 +291,8 @@ class Symbols:
     excluded: str
     bar_filled: str
     bar_empty: str
+    previous_value: str
+    next_value: str
 
 
 UNICODE_SYMBOLS = Symbols(
@@ -304,6 +309,8 @@ UNICODE_SYMBOLS = Symbols(
     excluded="○",
     bar_filled="━",
     bar_empty="─",
+    previous_value="‹",  # noqa: RUF001
+    next_value="›",  # noqa: RUF001
 )
 ASCII_SYMBOLS = Symbols(
     success="+",
@@ -319,6 +326,8 @@ ASCII_SYMBOLS = Symbols(
     excluded="o",
     bar_filled="=",
     bar_empty="-",
+    previous_value="<",
+    next_value=">",
 )
 
 

@@ -174,7 +174,8 @@ def test_fallback_file_date_without_date(
     path = tmp_path / filename
     path.write_bytes(contents)
 
-    assert fallback_file_date(path, fallback=DateFallback.MODIFIED, tz=TZ).source.is_timestamp
+    found = fallback_file_date(path, fallback=DateFallback.MODIFIED, tz=TZ)
+    assert found.source in {DateSource.CREATED, DateSource.MODIFIED}
     assert capsys.readouterr().err == ""
 
 
@@ -189,7 +190,8 @@ def test_fallback_file_date_pdf_needing_missing_decryption_library(
         side_effect=DependencyError("cryptography>=3.1 is required for AES algorithm"),
     )
 
-    assert fallback_file_date(path, fallback=DateFallback.MODIFIED, tz=TZ).source.is_timestamp
+    found = fallback_file_date(path, fallback=DateFallback.MODIFIED, tz=TZ)
+    assert found.source in {DateSource.CREATED, DateSource.MODIFIED}
 
 
 @pytest.mark.parametrize(
@@ -271,7 +273,7 @@ def test_fallback_file_date_source(
     found = fallback_file_date(path, fallback=fallback, tz=TZ)
 
     assert found.source == expected_source
-    if expected_source.is_timestamp:
+    if expected_source in {DateSource.CREATED, DateSource.MODIFIED}:
         assert found.value.timestamp() in {100.0, 200.0}
 
 

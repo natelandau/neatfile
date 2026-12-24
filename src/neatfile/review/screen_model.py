@@ -17,6 +17,11 @@ class ScreenOutcome(StrEnum):
 class ScreenModel(Protocol):
     """Hold what a screen shows and decide what each key does, without touching a terminal."""
 
+    @property
+    def takes_text(self) -> bool:
+        """Report whether typed characters go to a text field, rather than act as keys."""
+        ...
+
     def press(self, key: str) -> ScreenOutcome | None:
         """Change the state for one key.
 

@@ -506,13 +506,12 @@ def test_unsafe_names_never_reach_the_terminal(tmp_path, project, encoding):
 
 
 @pytest.mark.parametrize("keep_backup", [True, False])
-def test_every_reason_to_look_closer_is_listed(tmp_path, project, keep_backup):
-    """Verify ties, dates with two readings, numbers, and replaced files each give one reason."""
+def test_every_reason_to_look_closer_is_listed(tmp_path, keep_backup):
+    """Verify dates with two readings, numbers, and replaced files each give one reason."""
     plain = _resolved(tmp_path / "a.txt", tmp_path / "b.txt")
     unsure = _resolved(
         tmp_path / "a.txt",
         tmp_path / "b.txt",
-        folders=(project.path / "Taxes", project.path / "Budgets"),
         planned_date=PlannedDate(
             text="2025-04-03",
             value=date(2025, 4, 3),
@@ -523,7 +522,7 @@ def test_every_reason_to_look_closer_is_listed(tmp_path, project, keep_backup):
     )
 
     assert reason_lines(_with_backup(plain, keep_backup=keep_backup)) == ()
-    assert len(reason_lines(_with_backup(unsure, keep_backup=keep_backup))) == 2
+    assert len(reason_lines(_with_backup(unsure, keep_backup=keep_backup))) == 1
     assert (
         len(
             reason_lines(

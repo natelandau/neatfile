@@ -5,6 +5,7 @@ import unicodedata
 import pytest
 
 from neatfile.review import FileList, ListRow
+from neatfile.review.file_list import ListHeading
 
 
 def make_row(index, *, group="Ready", name=None):
@@ -127,20 +128,26 @@ def test_lines_group_the_matching_rows():
     files = FileList(rows)
 
     assert files.visible(20) == (
-        "First 2",
+        ListHeading(group="First", count=2),
         rows[0],
         rows[1],
-        "",
-        "Second 1",
+        None,
+        ListHeading(group="Second", count=1),
         rows[2],
-        "",
-        "Third 1",
+        None,
+        ListHeading(group="Third", count=1),
         rows[3],
     )
 
     files.set_filter("a")
 
-    assert files.visible(20) == ("First 1", rows[0], "", "Third 1", rows[3])
+    assert files.visible(20) == (
+        ListHeading(group="First", count=1),
+        rows[0],
+        None,
+        ListHeading(group="Third", count=1),
+        rows[3],
+    )
 
 
 @pytest.mark.parametrize("height", [1, 2, 3, 10])
@@ -157,7 +164,10 @@ def test_selected_row_is_always_visible(height):
         assert len(lines) <= height
         assert files.selected in shown_indexes(lines)
         if height > 1:
-            heading = "First 40" if files.position[0] <= 40 else "Second 60"
+            is_first = files.position[0] <= 40
+            heading = ListHeading(
+                group="First" if is_first else "Second", count=40 if is_first else 60
+            )
             assert heading in lines
 
 

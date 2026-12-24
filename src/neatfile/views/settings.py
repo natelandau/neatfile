@@ -77,8 +77,15 @@ def describe_value(value: object) -> str:
     return text or EMPTY_VALUE
 
 
-def _name_source(source: SettingSource) -> str:
-    """Name a source as a person knows it: a file by its name, a project section by the project."""
+def name_source(source: SettingSource) -> str:
+    """Name a source as a person knows it: a file by its name, a project section by the project.
+
+    Args:
+        source (SettingSource): The source.
+
+    Returns:
+        str: The name, safe to print.
+    """
     if source.project_name is not None:
         return f"project {display_text(source.project_name)}"
     if source.kind is SourceKind.FILE:
@@ -108,7 +115,7 @@ def _setting_rows(settings: Settings) -> tuple[list[_Row], list[_Row]]:
             bool(sources) if field.name == "tz" else value != getattr(package_defaults, field.name)
         )
         if is_changed:
-            names = dict.fromkeys(_name_source(source) for source in sources or origins)
+            names = dict.fromkeys(name_source(source) for source in sources or origins)
             changed.append(
                 _Row(name=field.name, value=describe_value(value), source=", ".join(names))
             )

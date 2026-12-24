@@ -7,12 +7,12 @@ from pathlib import Path
 import pytest
 from datefind import FoundDate
 
-from neatfile.config import RunOptions, load_settings
-from neatfile.constants import Mode
+from neatfile.config import ConfigError, RunOptions, load_settings
+from neatfile.constants import Mode, Separator, TransformCase
 from neatfile.features import FilePlanner, build_run_plan, build_unassigned_plan
 from neatfile.features.cleaning import clean_name, parse_date_option
-from neatfile.models import DateSource, FileChoices, LeftReason, NoDate
-from neatfile.projects import UnusableSettingsError
+from neatfile.models import ChangedSettings, DateSource, FileChoices, LeftReason, NoDate
+from neatfile.projects import UnusableSettingsError, open_project
 
 APRIL_3 = FoundDate(datetime=datetime(2025, 4, 3), match="April 3 2025", span=(0, 12))  # noqa: DTZ001
 NAME = "Budget_report!_2024-02-01.pdf"
@@ -241,3 +241,191 @@ def test_failed_plan_is_tried_again(open_planner, folder):
     undated.touch()
 
     assert planner.plan(0, FileChoices(project_name="work")).decision.name.endswith("undated.pdf")
+
+
+@pytest.mark.parametrize(
+    ("settings", "flags"),
+    [
+        (ChangedSettings(transform_case=TransformCase.UPPER), {"transform_case": "upper"}),
+        (ChangedSettings(separator=Separator.PERIOD), {"separator": "period"}),
+        (ChangedSettings(date_format="%d.%m.%Y"), {"date_format": "%d.%m.%Y"}),
+        (ChangedSettings(user_terms=("taxes",)), {"user_terms": ("taxes",)}),
+    ],
+    ids=["case", "separator", "date-format", "match-words"],
+)
+def test_changed_settings_match_the_command_line(
+    open_planner, folder, project_roots, settings, flags
+):
+    """Verify changing an option of a file gives the name and folders that its flag gives."""
+    (project_roots["work"] / "Taxes").mkdir()
+    planner = open_planner(NAME)
+    run_settings = load_settings(project_name="work", cli_overrides=flags)
+    expected = build_run_plan(
+        mode=Mode.PROCESS,
+        config=run_settings.config,
+        options=RunOptions(files=(folder / NAME,)),
+        project=open_project(run_settings),
+    ).files[0]
+
+    plan = planner.plan(0, FileChoices(project_name="work", settings=settings)).plan
+
+    assert (plan.name, plan.folders) == (expected.name, expected.folders)
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        ChangedSettings(transform_case=TransformCase.CAMELCASE),
+        ChangedSettings(separator=Separator.NONE),
+        ChangedSettings(date_format=""),
+    ],
+)
+def test_name_settings_keep_the_folders(open_planner, settings):
+    """Verify only a project or match words change the folders of a file."""
+    planner = open_planner(NAME)
+    choices = FileChoices(project_name="home")
+
+    changed = planner.plan(0, replace(choices, settings=settings)).plan
+
+    assert changed.folders
+    assert changed.folders == planner.plan(0, choices).plan.folders
+
+
+def test_changed_setting_stays_when_the_project_changes(open_planner):
+    """Verify a setting a person chose counts as chosen, also when it equals the default."""
+    planner = open_planner(NAME)
+    choices = FileChoices(project_name="home", settings=ChangedSettings(separator=Separator.DASH))
+
+    assert planner.plan(0, choices).decision.name == "budget-report.pdf"
+    moved = planner.plan(0, replace(choices, project_name="work"))
+    assert moved.decision.name == "2024-02-01-budget-report.pdf"
+
+
+def test_match_words_match_only_that_file_again(open_planner):
+    """Verify the words of one file leave the plan of every other file alone."""
+    planner = open_planner(NAME, UNMATCHED)
+    choices = FileChoices(project_name="home")
+    other = planner.plan(1, choices).plan
+
+    changed = planner.plan(
+        0, replace(choices, settings=ChangedSettings(user_terms=("budget",)))
+    ).plan
+
+    assert changed.folders
+    assert planner.plan(1, choices).plan is other
+
+
+@pytest.mark.parametrize(
+    ("date", "expected"),
+    [(None, "budget_report.pdf"), (APRIL_3, "2025-04-03_budget_report.pdf")],
+    ids=["default-date", "chosen-date"],
+)
+def test_empty_date_format_adds_only_a_chosen_date(open_planner, date, expected):
+    """Verify a file without a date format gets a date only when a person chooses one."""
+    planner = open_planner(NAME)
+    choices = FileChoices(project_name="work", date=date, settings=ChangedSettings(date_format=""))
+
+    assert planner.plan(0, choices).decision.name == expected
+
+
+@pytest.mark.parametrize("project_name", [None, "work"])
+def test_empty_date_format_is_refused_with_a_date_option(open_planner, project_name):
+    """Verify `--date` never silently does nothing for a file."""
+    planner = open_planner(NAME, date="2025-04-03")
+
+    with pytest.raises(UnusableSettingsError):
+        planner.plan(
+            0, FileChoices(project_name=project_name, settings=ChangedSettings(date_format=""))
+        )
+
+
+def test_date_format_that_leaves_no_room_for_words_is_refused(open_planner, capsys):
+    """Verify a person hears why a long date format is not used, instead of keeping the old name."""
+    planner = open_planner(NAME)
+
+    with pytest.raises(UnusableSettingsError):
+        planner.plan(0, FileChoices(cleans=True, settings=ChangedSettings(date_format="%Y" * 60)))
+
+    assert capsys.readouterr().err == ""
+
+
+def test_date_format_that_the_system_cannot_write_is_refused(open_planner, mocker):
+    """Verify a format such as `%Q` on Windows is reported and never stops the program."""
+    planner = open_planner(NAME)
+    sample = mocker.patch("neatfile.config._SAMPLE_DATE", autospec=True)
+    sample.strftime.side_effect = ValueError("Invalid format string")
+
+    with pytest.raises(UnusableSettingsError):
+        planner.plan(0, FileChoices(cleans=True, settings=ChangedSettings(date_format="%Q")))
+    with pytest.raises(ConfigError, match="date_format"):
+        load_settings(cli_overrides={"date_format": "%Q"})
+
+
+def test_date_format_that_cannot_read_the_date_option_is_refused(open_planner):
+    """Verify `--date` stays in effect when only the old date format could read its digits."""
+    planner = open_planner(NAME, date="051224")
+    choices = FileChoices(cleans=True, settings=ChangedSettings(date_format="%m%d%y"))
+    assert planner.plan(0, choices).decision.name == "051224_Budget_report.pdf"
+
+    with pytest.raises(UnusableSettingsError, match="051224"):
+        planner.plan(0, replace(choices, settings=ChangedSettings(date_format="%Y-%m-%d")))
+
+
+def test_date_format_of_one_file_makes_the_date_option_usable(open_planner):
+    """Verify a file without a date format can use `--date` once it has one."""
+    planner = open_planner(NAME, date="2025-04-03")
+    choices = FileChoices(cleans=True, settings=ChangedSettings(date_format="%Y"))
+
+    assert planner.plan(0, choices).decision.name == "2025_Budget_report.pdf"
+
+
+@pytest.mark.parametrize(
+    ("project_name", "name"), [(None, NAME), ("home", NAME), ("home", UNMATCHED)]
+)
+def test_backup_follows_the_changed_setting(open_planner, project_name, name):
+    """Verify a person decides for each file whether a replaced file is backed up."""
+    planner = open_planner(name)
+
+    kept = [
+        planner.plan(
+            0,
+            FileChoices(
+                project_name=project_name, settings=ChangedSettings(overwrite_existing=overwrites)
+            ),
+        ).plan.keep_backup
+        for overwrites in (True, False)
+    ]
+
+    assert kept == [False, True]
+
+
+@pytest.mark.parametrize(
+    ("project_name", "name"), [(None, NAME), ("home", UNMATCHED)], ids=["no-project", "no-folder"]
+)
+def test_untouched_file_offers_the_name_that_cleaning_gives(open_planner, project_name, name):
+    """Verify changed settings alone rename nothing, and show in the name on offer."""
+    planner = open_planner(name)
+    choices = FileChoices(
+        project_name=project_name, settings=ChangedSettings(separator=Separator.PERIOD)
+    )
+
+    untouched = planner.plan(0, choices)
+    cleaned = planner.plan(0, replace(choices, cleans=True))
+
+    assert untouched.decision.name == name
+    assert untouched.decision.left in {LeftReason.NO_PROJECT, LeftReason.NO_FOLDER}
+    assert untouched.plan.suggested_name == cleaned.decision.name
+    assert "." in cleaned.decision.name.removesuffix(".pdf")
+
+
+def test_setting_source_names_the_project_until_a_person_changes_it(open_planner):
+    """Verify a value a person chose no longer counts as coming from the settings."""
+    planner = open_planner(NAME)
+    choices = FileChoices(project_name="work")
+
+    source = planner.setting_source("separator", choices=choices)
+    changed = replace(choices, settings=ChangedSettings(separator=Separator.DASH))
+
+    assert source is not None
+    assert source.project_name == "work"
+    assert planner.setting_source("separator", choices=changed) is None

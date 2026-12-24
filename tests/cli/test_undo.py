@@ -167,7 +167,7 @@ def test_undo_stops_when_another_run_is_recorded_before_confirmation(
     first = create_file("foo bar.txt")
     second = create_file("baz qux.txt")
     run_cli(["clean", str(first), *CLEAN_ARGS])
-    press_on_screen("space", "space", "enter")
+    press_on_screen("space", "space", "a")
     read_keys = screen.run_screen
 
     def _clean_another_file_then_read_keys(model) -> object:
@@ -377,7 +377,7 @@ def test_kept_files_do_not_change_the_exit_code(create_file, press_on_screen) ->
     """Verify Enter puts back the files that were not kept, and drops the whole run."""
     first, second = create_file("baz qux.txt"), create_file("foo bar.txt")
     run_cli(["clean", str(first), str(second), *CLEAN_ARGS])
-    press_on_screen("space", "enter")
+    press_on_screen("space", "a")
 
     exit_code = run_cli(["undo"])
 
@@ -393,7 +393,7 @@ def test_keeping_every_file_reaches_the_older_run(create_file, press_on_screen) 
     older, newer = create_file("foo bar.txt"), create_file("baz qux.txt")
     run_cli(["clean", str(older), *CLEAN_ARGS])
     run_cli(["clean", str(newer), *CLEAN_ARGS])
-    press_on_screen("space", "enter")
+    press_on_screen("space", "a")
     kept_exit_code = run_cli(["undo"])
 
     exit_code = run_cli(["undo", "--yes"])
@@ -404,23 +404,22 @@ def test_keeping_every_file_reaches_the_older_run(create_file, press_on_screen) 
 
 
 @pytest.mark.parametrize(
-    ("key", "expected_code", "message"),
+    ("keys", "expected_code", "message"),
     [
-        ("q", 0, CLOSED_WITHOUT_CHANGES_MESSAGE),
-        ("escape", 0, CLOSED_WITHOUT_CHANGES_MESSAGE),
-        ("interrupt", 1, CLOSED_WITHOUT_CHANGES_MESSAGE),
-        (EOFError(), 1, KEYBOARD_LOST_MESSAGE),
+        (("q", "y"), 0, CLOSED_WITHOUT_CHANGES_MESSAGE),
+        (("interrupt",), 1, CLOSED_WITHOUT_CHANGES_MESSAGE),
+        ((EOFError(),), 1, KEYBOARD_LOST_MESSAGE),
     ],
-    ids=["q", "escape", "ctrl-c", "lost-keyboard"],
+    ids=["q", "ctrl-c", "lost-keyboard"],
 )
 def test_closing_the_undo_screen_changes_nothing(
-    create_file, press_on_screen, capsys, key, expected_code, message
+    create_file, press_on_screen, capsys, keys, expected_code, message
 ) -> None:
     """Verify leaving the screen moves no file and keeps the journal, also after a choice."""
     file = create_file("foo bar.txt")
     run_cli(["clean", str(file), *CLEAN_ARGS])
     journal_before = journal_path().read_text()
-    press_on_screen("space", key)
+    press_on_screen("space", *keys)
 
     exit_code = run_cli(["undo"])
 
@@ -475,7 +474,7 @@ def test_undo_never_touches_a_file_the_screen_said_would_stay(
         entry.destination.unlink()
         entry.destination.parent.rmdir()
     journal_before = journal_path().read_text()
-    press_on_screen("enter")
+    press_on_screen("a")
     read_keys = screen.run_screen
 
     def _change_the_disk_then_read_keys(model) -> object:
@@ -500,7 +499,7 @@ def test_file_deleted_while_the_screen_is_open_does_not_stop_the_others(
     """Verify the files that still can go back do, and the run fails for the one that is gone."""
     gone, other = create_file("foo bar.txt"), create_file("baz qux.txt")
     run_cli(["clean", str(gone), str(other), *CLEAN_ARGS])
-    press_on_screen("enter")
+    press_on_screen("a")
     read_keys = screen.run_screen
 
     def _delete_then_read_keys(model) -> object:
@@ -549,7 +548,7 @@ def test_only_the_screen_lets_a_file_go(
 
 def test_letting_a_file_go_reaches_the_older_run(report_in_deleted_folder, press_on_screen) -> None:
     """Verify Space and Enter get undo past a deleted folder, without a failure."""
-    press_on_screen("space", "enter")
+    press_on_screen("space", "a")
 
     exit_codes = [run_cli(["undo"]), run_cli(["undo", "--yes"])]
 
@@ -567,7 +566,7 @@ def test_next_undo_returns_the_file_that_a_kept_file_replaced(create_file, press
     second = create_file("foo_bar.txt")
     second.write_text("SECOND")
     run_cli(["clean", str(second), *CLEAN_ARGS])
-    press_on_screen("space", "enter")
+    press_on_screen("space", "a")
     assert run_cli(["undo"]) == 0
 
     # When: Undoing the first run

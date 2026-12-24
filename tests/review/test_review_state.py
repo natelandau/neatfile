@@ -29,21 +29,25 @@ from neatfile.review import (
     ReviewState,
     ScreenOutcome,
 )
+from neatfile.review.closing_keys import (
+    NOTHING_TO_APPLY_MESSAGE,
+    PRESS_TO_APPLY_MESSAGE,
+    PRESS_TO_QUIT_MESSAGE,
+    QUIT_QUESTION,
+)
 from neatfile.review.file_details import PATH_NOT_FOUND_MESSAGE, UNUSABLE_NAME_MESSAGE
 from neatfile.review.review_labels import (
+    APPLY_HINT,
     CHOOSE_FOLDER_HINT,
-    FILE_HINT,
     FILTER_KEYS,
     FILTER_LABEL,
     FIND_FOLDER_HINT,
     FIND_FOLDER_KEYS,
-    NOTHING_INCLUDED_HINT,
-    RENAME_FILES_HINT,
     RENAME_KEYS,
     SKIPPED_LABEL,
 )
 from neatfile.review.search_list import MAX_SHOWN_ENTRIES
-from neatfile.views.results import LEFT_REASON_MESSAGES, NUMBERED_MESSAGE
+from neatfile.views.results import NUMBERED_MESSAGE
 from neatfile.views.text import UNICODE_SYMBOLS
 from tests.review.conftest import (
     details,
@@ -173,7 +177,7 @@ def test_files_are_grouped_in_order(review, plan_file, inbox):
         name: group_of(state, name)
         for name in ["tied_1", "dated", "same_2", "ready_1", "same.txt", "none", "gone"]
     } == {
-        "tied_1": WORTH_A_LOOK_GROUP,
+        "tied_1": READY_GROUP,
         "dated": WORTH_A_LOOK_GROUP,
         "same_2": WORTH_A_LOOK_GROUP,
         "ready_1": READY_GROUP,
@@ -181,7 +185,7 @@ def test_files_are_grouped_in_order(review, plan_file, inbox):
         "none": NO_FOLDER_GROUP,
         "gone": NOT_FOUND_GROUP,
     }
-    assert "tied_1.txt" in selected_line(state)
+    assert "dated.txt" in selected_line(state)
 
 
 def test_unmatched_file_is_listed_as_staying_whatever_else_is_uncertain(review, plan_file):
@@ -405,7 +409,7 @@ def test_name_edited_to_the_current_one_stays_listed(review, plan_file):
 
     assert not state.files[0].changes
     assert "a.txt" in selected_line(state)
-    assert state.press("enter") is None
+    assert state.press("a") is None
 
 
 def test_find_folder_lists_only_matchable_folders(review, plan_file):
@@ -567,7 +571,7 @@ def test_finding_no_folder_changes_nothing(review, plan_file, last_key):
     assert state.decisions == before
 
 
-def test_enter_applies_files_hidden_by_the_filter(review, plan_file):
+def test_files_hidden_by_the_filter_are_applied(review, plan_file):
     """Verify the filter only hides files, and the key line counts all of them."""
     state = review(
         plan_file("a b.txt", "a_b.txt", "Meetings"), plan_file("c d.txt", "c_d.txt", "Meetings")
@@ -577,10 +581,10 @@ def test_enter_applies_files_hidden_by_the_filter(review, plan_file):
     type_text(state, "c_")
     assert "a_b.txt" not in "\n".join(list_pane(state))
     assert state.press("enter") is None
-    assert FILE_HINT.format(count=2) in key_line(state)
+    assert APPLY_HINT.format(count=2) in key_line(state)
     assert FILTER_LABEL.format(count=1, text="c_") in draw(state)[0]
 
-    assert state.press("enter") is ScreenOutcome.APPLY
+    assert state.press("a") is ScreenOutcome.APPLY
     assert all(file.changes for file in state.files)
 
 
@@ -677,8 +681,8 @@ def test_skipped_file_is_listed_as_it_stays(review, plan_file, sorts, width, hei
     assert SKIPPED_LABEL in row
 
 
-def test_escape_clears_filter_before_closing(review, plan_file):
-    """Verify the first Esc shows every file again and the second closes."""
+def test_escape_clears_the_filter(review, plan_file):
+    """Verify Esc shows every file again, and never closes the screen."""
     state = review(
         plan_file("a b.txt", "a_b.txt", "Meetings"), plan_file("c d.txt", "c_d.txt", "Meetings")
     )
@@ -686,7 +690,7 @@ def test_escape_clears_filter_before_closing(review, plan_file):
 
     assert state.press("escape") is None
     assert "a_b.txt" in "\n".join(list_pane(state))
-    assert state.press("escape") is ScreenOutcome.CLOSE
+    assert state.press("escape") is None
 
 
 def test_escape_while_typing_a_filter_clears_it(review, plan_file):
@@ -698,18 +702,13 @@ def test_escape_while_typing_a_filter_clears_it(review, plan_file):
     assert "a_b.txt" in selected_line(state)
 
 
-def test_filter_ignores_the_mark_beside_an_uncertain_date(review, plan_file):
-    """Verify a name is found by its real text when its date is shown as uncertain."""
+def test_name_with_a_date_from_the_file_shows_exactly(review, plan_file):
+    """Verify nothing that is not in the new name shows inside it."""
     file = plan_file(
         "a.txt", "a_2024-02-01.txt", "Meetings", planned_date=planned_date(DateSource.CREATED)
     )
-    state = review(file)
-    assert "a_~2024-02-01.txt" in selected_line(state)
 
-    state.press("/")
-    type_text(state, "a_2024")
-
-    assert "2024-02-01" in selected_line(state)
+    assert " a_2024-02-01.txt " in selected_line(review(file))
 
 
 def test_clash_is_checked_again_after_a_change(review, plan_file):
@@ -768,7 +767,7 @@ def test_missing_path_cannot_be_changed(review, plan_file, inbox, key):
 
     assert state.decisions == before
     assert PATH_NOT_FOUND_MESSAGE in details(state)
-    assert state.press("escape") is ScreenOutcome.CLOSE
+    assert state.press("q") is ScreenOutcome.CLOSE
 
 
 def test_clean_offers_no_folder_keys(review, plan_file):
@@ -781,8 +780,7 @@ def test_clean_offers_no_folder_keys(review, plan_file):
     assert state.decisions == before
     assert FIND_FOLDER_HINT not in key_line(state)
     assert CHOOSE_FOLDER_HINT not in key_line(state)
-    assert RENAME_FILES_HINT.format(count=1) in key_line(state)
-    assert state.press("escape") is ScreenOutcome.CLOSE
+    assert state.press("q") is ScreenOutcome.CLOSE
 
 
 def test_folder_keys_are_offered_only_with_choices(review, plan_file):
@@ -797,14 +795,14 @@ def test_folder_keys_are_offered_only_with_choices(review, plan_file):
     assert FIND_FOLDER_HINT in key_line(state)
 
 
-def test_enter_does_nothing_when_no_file_is_included(review, plan_file):
+def test_nothing_is_applied_when_no_file_is_included(review, plan_file):
     """Verify the screen stays open when there is nothing to apply."""
     state = review(plan_file("a b.txt", "a_b.txt", "Meetings"))
 
     state.press("space")
 
-    assert state.press("enter") is None
-    assert NOTHING_INCLUDED_HINT in key_line(state)
+    assert state.press("a") is None
+    assert NOTHING_TO_APPLY_MESSAGE in details(state)
 
 
 @pytest.mark.parametrize(
@@ -820,6 +818,29 @@ def test_interrupt_works_in_every_mode(review, plan_file, mode_key, keys):
         assert keys in key_line(state)
 
     assert state.press("interrupt") is ScreenOutcome.INTERRUPT
+
+
+@pytest.mark.parametrize(
+    ("keys", "takes_text"),
+    [
+        ((), False),
+        (("e",), True),
+        (("f",), True),
+        (("/",), True),
+        (("p",), True),
+        (("d",), True),
+        (("o",), False),
+        (("o", "down", "down", "right"), True),
+        (("e", "escape"), False),
+    ],
+)
+def test_pasted_text_is_wanted_only_in_a_field(review, plan_file, keys, takes_text):
+    """Verify the screen says when text goes to a field, and not to the keys of a list."""
+    state = review(plan_file("a b.txt", "a_b.txt", "Meetings"))
+
+    press_all(state, *keys)
+
+    assert state.takes_text is takes_text
 
 
 def test_page_keys_move_a_page_and_stop_at_the_ends(review, plan_file):
@@ -839,6 +860,57 @@ def test_page_keys_move_a_page_and_stop_at_the_ends(review, plan_file):
     assert "f99" in selected_line(state)
     press_all(state, *["pageup"] * 5)
     assert "f00" in selected_line(state)
+
+
+def test_quitting_asks_before_it_drops_changes(review, plan_file):
+    """Verify one key never loses what a person did, and any key but `y` goes back to it."""
+    state = review(plan_file("a b.txt", "a_b.txt", "Meetings"))
+    press_all(state, "e", "2", "enter")
+    changed = state.decisions
+
+    assert state.press("q") is None
+    assert QUIT_QUESTION in details(state)
+    assert state.press("escape") is None
+    assert QUIT_QUESTION not in details(state)
+    assert state.decisions == changed
+
+    assert press_all(state, "q", "y") is ScreenOutcome.CLOSE
+
+
+@pytest.mark.parametrize("key", ["enter", "a", "q", "space"])
+def test_only_y_answers_the_question(review, plan_file, key):
+    """Verify a key that acts in the list only closes the question."""
+    state = review(plan_file("a b.txt", "a_b.txt", "Meetings"))
+    press_all(state, "e", "2", "enter")
+    changed = state.decisions
+
+    assert press_all(state, "q", key) is None
+
+    assert state.decisions == changed
+
+
+def test_quitting_does_not_ask_after_a_change_is_taken_back(review, plan_file):
+    """Verify the question comes only when there is something to lose."""
+    state = review(plan_file("a b.txt", "a_b.txt", "Meetings"))
+
+    press_all(state, "space", "space")
+
+    assert state.press("q") is ScreenOutcome.CLOSE
+
+
+@pytest.mark.parametrize("key", ["enter", "escape"])
+def test_panel_keys_never_end_the_review(review, plan_file, key):
+    """Verify Enter and Esc in the list change nothing, and say which key does."""
+    state = review(plan_file("a b.txt", "a_b.txt", "Meetings"))
+    before = state.decisions
+
+    assert state.press(key) is None
+
+    message = PRESS_TO_APPLY_MESSAGE if key == "enter" else PRESS_TO_QUIT_MESSAGE
+    assert message in details(state)
+    assert state.decisions == before
+    state.press("down")
+    assert message not in details(state)
 
 
 def test_q_closes_and_j_and_k_select(review, plan_file):
@@ -878,13 +950,20 @@ def test_many_folders_keep_the_choice_and_the_reason_visible(review, plan_file, 
     names = [f"Match {number:02}" for number in range(40)]
     for name in names:
         (project.path / name).mkdir()
-    state = review(plan_file("a b.txt", "a_b.txt", *names, tied=3))
+    state = review(
+        plan_file(
+            "a 2 1 24.txt",
+            "a_2024-02-01.txt",
+            *names,
+            planned_date=planned_date(other_reading=date.max),
+        )
+    )
     press_all(state, *["right"] * 25)
 
     drawn = "\n".join(draw(state, width=86, height=24))
 
     assert f"{UNICODE_SYMBOLS.selected} Match 25" in drawn
-    assert LEFT_REASON_MESSAGES[LeftReason.FOLDERS_TIED].format(count=3) in drawn
+    assert f"{UNICODE_SYMBOLS.open_quote}{planned_date().matched_text}" in drawn
 
 
 @pytest.mark.parametrize(
@@ -899,8 +978,8 @@ def test_long_names_never_hide_the_folder_or_the_reason(
     review, plan_file, project, mode_keys, folder, folder_count, width, height
 ):
     """Verify the destination and a reason stay visible beside a name near the length limit."""
-    # Given: A file with a long name whose folders tie and whose new name is taken
-    new_name = "word_" * 48 + "end.pdf"
+    # Given: A file with a long name, a date with two readings, and a new name that is taken
+    new_name = "word_" * 46 + "2024-02-01end.pdf"
     (project.path / folder).mkdir(parents=True, exist_ok=True)
     (project.path / folder / new_name).touch()
     state = review(
@@ -909,7 +988,6 @@ def test_long_names_never_hide_the_folder_or_the_reason(
             new_name,
             folder,
             *(f"Other {number}" for number in range(folder_count)),
-            tied=2,
             planned_date=planned_date(other_reading=date.max),
         )
     )
@@ -923,7 +1001,7 @@ def test_long_names_never_hide_the_folder_or_the_reason(
     assert "word word" in shown
     assert "word_word" in shown
     assert f"{UNICODE_SYMBOLS.selected} {folder[:7]}" in shown
-    assert LEFT_REASON_MESSAGES[LeftReason.FOLDERS_TIED].format(count=2) in shown
+    assert planned_date().matched_text in shown
 
 
 def test_only_reason_with_a_long_name_stays_visible(review, plan_file):

@@ -8,13 +8,10 @@ from neatfile.review import ScreenOutcome
 from neatfile.review.project_picker import NO_PROJECT_LABEL
 from neatfile.review.review_labels import (
     ALREADY_CLEAN_LABEL,
-    APPLY_HINT,
     CHOOSE_PROJECT_HINT,
     CLEAN_HINT,
-    FILE_HINT,
     KEEP_NAME_HINT,
     NO_FOLDER_LABEL,
-    RENAME_FILES_HINT,
 )
 from neatfile.views.text import UNICODE_SYMBOLS
 from tests.conftest import HOME_SETTINGS
@@ -35,12 +32,12 @@ OTHER_BUDGET = "budget summary 2024-03-01.pdf"
 UNMATCHED = "zzz qqq.pdf"
 
 
-def test_files_start_unassigned_and_enter_does_nothing(review):
+def test_files_start_unassigned_with_nothing_to_apply(review):
     """Verify nothing can change until somebody chooses a project."""
     state = review(BUDGET, OTHER_BUDGET)
 
     assert [decision.left for decision in state.decisions] == [LeftReason.NO_PROJECT] * 2
-    assert state.press("enter") is None
+    assert state.press("a") is None
 
 
 def test_choosing_a_project_renames_and_files_the_file(review, project_roots):
@@ -55,7 +52,7 @@ def test_choosing_a_project_renames_and_files_the_file(review, project_roots):
     assert not state.files[1].changes
     assert "budget-report.pdf" in selected_line(state)
     assert state.plan.files[0] == state.files[0].plan
-    assert state.press("enter") is ScreenOutcome.APPLY
+    assert state.press("a") is ScreenOutcome.APPLY
 
 
 def test_picker_starts_on_the_last_project_chosen(review):
@@ -89,7 +86,7 @@ def test_clearing_the_project_leaves_the_file_untouched(review):
     choose_project(state, NO_PROJECT_LABEL)
 
     assert state.decisions == before
-    assert state.press("enter") is None
+    assert state.press("a") is None
 
 
 def test_choosing_a_project_includes_a_skipped_file(review):
@@ -221,16 +218,15 @@ def test_long_project_name_leaves_room_for_the_file(review, tmp_path, render_pro
     assert "ppp" in selected_line(state)
 
 
-def test_tied_file_needs_attention(review, project_roots):
-    """Verify a file that two folders match equally well is marked."""
+def test_tied_file_is_like_any_other(review, project_roots):
+    """Verify a file is not marked for a tie, because its folders are on the screen to choose."""
     (project_roots["home"] / "Archive/Budget").mkdir(parents=True)
     state = review(BUDGET, OTHER_BUDGET)
-    assert UNICODE_SYMBOLS.attention not in selected_line(state)
 
     choose_project(state, "home")
 
     assert state.files[0].plan.tied_count
-    assert UNICODE_SYMBOLS.attention in selected_line(state)
+    assert UNICODE_SYMBOLS.attention not in selected_line(state)
 
 
 def test_choosing_the_same_project_again_keeps_the_folder(review, project_roots):
@@ -267,7 +263,7 @@ def test_clean_name_says_so(review):
 
     assert NO_PROJECT_LABEL in selected_line(state)
     assert ALREADY_CLEAN_LABEL in selected_line(state)
-    assert state.press("enter") is None
+    assert state.press("a") is None
 
 
 def test_accepting_the_suggested_name_cleans_the_file(review, inbox):
@@ -607,17 +603,3 @@ def test_changing_a_file_does_not_repeat_work_per_file(review, keys):
         return count_calls(lambda: (state.press(keys[-1]), draw(state)))
 
     assert calls_per_added_file(calls_with) < MAX_CALLS_PER_ADDED_FILE
-
-
-def test_enter_hint_names_what_happens(review):
-    """Verify a person is told that files are filed only when files go to a project."""
-    state = review(BUDGET, OTHER_BUDGET)
-    state.press("c")
-    assert RENAME_FILES_HINT.format(count=1) in key_line(state)
-
-    state.press("down")
-    choose_project(state, "home")
-    assert APPLY_HINT.format(count=2) in key_line(state)
-
-    press_all(state, "up", "c")
-    assert FILE_HINT.format(count=1) in key_line(state)

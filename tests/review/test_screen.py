@@ -68,8 +68,9 @@ CLOSING_KEYS = {
 class RecordingModel:
     """Record keys and sizes, and close on Enter, Esc, or Ctrl-C."""
 
-    def __init__(self, *, on_press=None, on_render=None, drawing=None):
+    def __init__(self, *, on_press=None, on_render=None, drawing=None, takes_text=True):
         self.keys = []
+        self.takes_text = takes_text
         self.sizes = []
         self._on_press = on_press
         self._on_render = on_render
@@ -121,6 +122,15 @@ def test_keys_reach_the_model(typed, expected):
 
     assert model.keys == expected
     assert outcome is CLOSING_KEYS[expected[-1]]
+
+
+def test_pasted_text_reaches_only_a_text_field():
+    """Verify text pasted into a list presses none of its keys."""
+    model = RecordingModel(takes_text=False)
+
+    run_with_keys(model, "\x1b[200~a q\x1b[201~j\r")
+
+    assert model.keys == ["j", "enter"]
 
 
 @pytest.mark.parametrize(

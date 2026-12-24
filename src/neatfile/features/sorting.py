@@ -21,6 +21,7 @@ from neatfile.utils.text import display_text
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from pathlib import Path
 
     import numpy as np
 
@@ -53,6 +54,18 @@ class FolderIndex(NamedTuple):
     """Unit embedding of each entry in `terms`, one row per term."""
     starts: np.ndarray
     """Offset into `terms` where each folder's block begins."""
+
+
+class _FolderScores(NamedTuple):
+    """How well one filename matches every folder of an index."""
+
+    index: FolderIndex
+    terms: np.ndarray
+    """Score of each filename term, one row each, against every folder term."""
+    matched: np.ndarray
+    """Whether each filename term, one row each, matches a term of each folder."""
+    folders: np.ndarray
+    """Score of each folder."""
 
 
 @cache
@@ -182,12 +195,40 @@ def _process_tokens_with_digits(tokens: tuple[str, ...]) -> tuple[Term, ...]:
     return tuple(terms)
 
 
+def _score_folders(
+    filename_tokens: list[str], folders: Sequence[Folder], *, threshold: float
+) -> _FolderScores | None:
+    """Score every folder against a filename, or return None when there is nothing to compare.
+
+    Score every filename term against every folder term in one matrix product, keep each filename term's best folder term when it clears the token threshold, and weight each folder by match quality and coverage.
+    """
+    import numpy as np  # noqa: PLC0415
+
+    if not any(folder.terms for folder in folders):
+        return None
+
+    index = _folder_index(tuple(folders))
+    filename_terms = _process_tokens_with_digits(tuple(filename_tokens))
+    pp.trace(f"SORT: filename_lemmas={[term.lemma for term in filename_terms]}")
+    if not index.folders or not filename_terms:
+        return None
+
+    scores = _similarity_matrix(filename_terms, index.terms, index.matrix, index.lemmas)
+    # Best folder term for each filename term, one column per folder
+    best = np.maximum.reduceat(scores, index.starts, axis=1)
+    matched = best > threshold * TOKEN_THRESHOLD_FACTOR
+    folder_scores = _calculate_folder_score(
+        np.where(matched, best, 0.0).sum(axis=0), matched.sum(axis=0), len(filename_tokens)
+    )
+    return _FolderScores(index=index, terms=scores, matched=matched, folders=folder_scores)
+
+
 def _find_matching_folders(
     filename_tokens: list[str], folders: Sequence[Folder], threshold: float = MATCH_THRESHOLD
 ) -> list[MatchResult]:
     """Compare filename tokens against folder names using semantic similarity to find matching folders.
 
-    Score every filename term against every folder term in one matrix product, keep each filename term's best folder term when it clears the token threshold, and weight each folder by match quality and coverage. Return folders that exceed the similarity threshold, sorted by match quality.
+    Return folders that exceed the similarity threshold, sorted by match quality.
 
     Args:
         filename_tokens (list[str]): Tokens extracted from the filename to match against folders
@@ -199,25 +240,11 @@ def _find_matching_folders(
     """
     import numpy as np  # noqa: PLC0415
 
-    token_match_threshold = threshold * TOKEN_THRESHOLD_FACTOR
-
-    if not any(folder.terms for folder in folders):
+    scored = _score_folders(filename_tokens, folders, threshold=threshold)
+    if scored is None:
         return []
 
-    index = _folder_index(tuple(folders))
-    filename_terms = _process_tokens_with_digits(tuple(filename_tokens))
-    pp.trace(f"SORT: filename_lemmas={[term.lemma for term in filename_terms]}")
-    if not index.folders or not filename_terms:
-        return []
-
-    scores = _similarity_matrix(filename_terms, index.terms, index.matrix, index.lemmas)
-    # Best folder term for each filename term, one column per folder
-    best = np.maximum.reduceat(scores, index.starts, axis=1)
-    matched = best > token_match_threshold
-    folder_scores = _calculate_folder_score(
-        np.where(matched, best, 0.0).sum(axis=0), matched.sum(axis=0), len(filename_tokens)
-    )
-
+    index, scores, matched, folder_scores = scored
     block_ends = np.append(index.starts[1:], len(index.terms))
     matches = []
     for folder_pos in np.flatnonzero(folder_scores >= threshold):
@@ -261,6 +288,12 @@ def _match_by_jd_number(terms: tuple[str, ...], project: Project) -> Folder | No
     return None
 
 
+def _tokens_to_match(file: File, *, user_terms: tuple[str, ...]) -> list[str]:
+    """Return the words of a file's new name, and any extra terms, that say what it is about."""
+    tokens = [*tokenize_string(remove_inner_apostrophes(file.new_stem)), *user_terms]
+    return strip_stopwords(strip_special_chars(tokens), stopwords=MATCHING_STOPWORDS)
+
+
 def _rank_folders(
     file: File, *, project: Project, user_terms: tuple[str, ...]
 ) -> list[MatchResult]:
@@ -280,10 +313,7 @@ def _rank_folders(
         pp.trace(display_text(f"SORT: '{file.stem}' matched by jd number: {jd_match.path}"))
         return [MatchResult(jd_match, 1.0, {jd_match.number or ""})]
 
-    tokens_to_match = [*tokenize_string(remove_inner_apostrophes(file.new_stem)), *user_terms]
-    tokens_to_match = strip_special_chars(tokens_to_match)
-    tokens_to_match = strip_stopwords(tokens_to_match, stopwords=MATCHING_STOPWORDS)
-
+    tokens_to_match = _tokens_to_match(file, user_terms=user_terms)
     pp.trace(display_text(f"SORT: '{file.new_name}' tokens to match: {tokens_to_match}"))
 
     return _find_matching_folders(
@@ -347,4 +377,31 @@ def match_folders(
             matched_terms=tuple(sorted(match.matched_terms)),
         )
         for match in _rank_folders(file=file, project=project, user_terms=user_terms)
+    )
+
+
+def folders_matching_name(file: File, *, project: Project) -> frozenset[Path]:
+    """Find the project folders that a filename matches without extra terms.
+
+    Use this in place of `match_folders` when only the folders matter. It leaves out the work of
+    describing each match, which adds up over the files of a large run.
+
+    Args:
+        file (File): The file object to find matching folders for.
+        project (Project): The project whose folders are candidates.
+
+    Returns:
+        frozenset[Path]: The resolved paths of the matching folders.
+    """
+    scored = _score_folders(
+        _tokens_to_match(file, user_terms=()),
+        project.matchable_folders,
+        threshold=MATCH_THRESHOLD,
+    )
+    if scored is None:
+        return frozenset()
+    return frozenset(
+        folder.resolved_path
+        for folder, score in zip(scored.index.folders, scored.folders, strict=True)
+        if score >= MATCH_THRESHOLD
     )

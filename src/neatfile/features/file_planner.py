@@ -5,12 +5,31 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from neatfile.config import ADD_DATE_FORMAT_HELP, date_format_problem
+from neatfile.config import (
+    ADD_DATE_FORMAT_HELP,
+    UNREADABLE_DATE_MESSAGE,
+    WRITABLE_DATE_FORMAT,
+    date_format_problem,
+    write_sample_date,
+)
 from neatfile.constants import Mode
-from neatfile.models import DateSource, Decision, FileChoices, LeftReason, NoDate, PlannedChange
+from neatfile.models import (
+    DateSource,
+    Decision,
+    FileChoices,
+    LeftReason,
+    NoDate,
+    PlannedChange,
+)
 from neatfile.projects import UnusableSettingsError
+from neatfile.utils.strings import byte_length
 
-from .cleaning import DEFAULT_DATE_FORMAT, parse_date_option, written_date
+from .cleaning import (
+    DEFAULT_DATE_FORMAT,
+    MAX_FILENAME_BYTES,
+    parse_date_option,
+    written_date,
+)
 from .date_options import DateOption, list_date_options
 from .planning import (
     NameRules,
@@ -27,10 +46,17 @@ if TYPE_CHECKING:
 
     from datefind import FoundDate
 
-    from neatfile.config import Config, RunOptions, Settings
+    from neatfile.config import Config, RunOptions, Settings, SettingSource
     from neatfile.models import FilePlan
 
     from .project_catalog import ProjectCatalog, ProjectListing
+
+
+UNWRITABLE_DATE_FORMAT_MESSAGE = f"The date format must be {WRITABLE_DATE_FORMAT}."
+LONG_DATE_FORMAT_MESSAGE = "This date format is too long for a filename."
+TYPE_DATE_FORMAT_HELP = "Type one, such as %Y-%m-%d"
+# Half of a name stays free for its words
+_MAX_DATE_BYTES = MAX_FILENAME_BYTES // 2
 
 
 class FilePlanner:
@@ -61,8 +87,8 @@ class FilePlanner:
         self._mode = mode
         self._sources = tuple(plan.source for plan in plans)
         # A plan without choices says which folders match, so no other choice matches them again
-        self._matches: dict[tuple[int, str | None], FilePlan] = {
-            (index, self.starting_choices(plan).project_name): plan
+        self._matches: dict[tuple[int, str | None, tuple[str, ...] | None], FilePlan] = {
+            (index, self.starting_choices(plan).project_name, None): plan
             for index, plan in enumerate(plans)
         }
 
@@ -88,24 +114,79 @@ class FilePlanner:
         """
         return FileChoices(project_name=None if plan.project is None else plan.project.name)
 
-    def settings_for(self, project_name: str | None) -> Settings:
-        """Return the settings that apply to a file.
-
-        Args:
-            project_name (str | None): The file's project, or None for no project.
-
-        Returns:
-            Settings: The settings.
-
-        Raises:
-            UnusableSettingsError: If the settings cannot be used in this run.
-        """
+    def _settings_for(self, project_name: str | None) -> Settings:
+        """Return the settings of a project, or of files without one, before a person changes any."""
         if project_name is not None:
             return self._catalog.settings_for(project_name)
         # Only `clean` uses the settings of a project without filing into it
         if self._mode is Mode.CLEAN:
             return self._run_settings
         return self._catalog.settings_without_project()
+
+    def config_for(self, choices: FileChoices) -> Config:
+        """Return the settings of a file with those a person changed for it.
+
+        A chosen date is written also when the settings have no date format.
+
+        Args:
+            choices (FileChoices): What a person chose for the file.
+
+        Returns:
+            Config: The settings.
+
+        Raises:
+            UnusableSettingsError: If the settings for the file cannot be used in this run.
+        """
+        config = choices.settings.apply_to(self._settings_for(choices.project_name).config)
+        if config.date_format or choices.date is None or choices.date is NoDate.NO_DATE:
+            return config
+        return replace(config, date_format=DEFAULT_DATE_FORMAT)
+
+    def setting_source(self, name: str, *, choices: FileChoices) -> SettingSource | None:
+        """Return where the value of a setting of a file comes from.
+
+        Args:
+            name (str): The setting, as `ChangedSettings` names it.
+            choices (FileChoices): What a person chose for the file.
+
+        Returns:
+            SettingSource | None: The source, or None when a person changed the setting.
+
+        Raises:
+            UnusableSettingsError: If the settings for the file cannot be used in this run.
+        """
+        if getattr(choices.settings, name) is not None:
+            return None
+        return self._settings_for(choices.project_name).origins[name][-1]
+
+    def effective_settings(self, index: int, choices: FileChoices) -> frozenset[str]:
+        """Return the settings that can change the name or folder of a file, so a screen offers no others.
+
+        Args:
+            index (int): The file's place in the plan.
+            choices (FileChoices): What a person chose for it.
+
+        Returns:
+            frozenset[str]: The settings, as `ChangedSettings` names them.
+
+        Raises:
+            OSError: If the file cannot be read.
+            UnusableProjectError: If the project cannot be used in this run.
+        """
+        match = self._match(index, choices)
+        # An untouched file shows the clean name on offer, which follows the settings too
+        is_offered = self._mode.cleans and self._is_untouched(match, choices)
+        shows_clean_name = is_offered or self._cleans(match, choices)
+        has_date = choices.date is not NoDate.NO_DATE and (
+            shows_clean_name or choices.date is not None or self._adds_date_of_run(match, choices)
+        )
+        effects = {
+            "transform_case": shows_clean_name,
+            "separator": shows_clean_name or has_date,
+            "date_format": has_date,
+            "user_terms": choices.project_name is not None,
+        }
+        return frozenset(name for name, has_effect in effects.items() if has_effect)
 
     def cleans(self, index: int, choices: FileChoices) -> bool:
         """Report whether a file gets a clean name, by choice or by default.
@@ -121,7 +202,7 @@ class FilePlanner:
             OSError: If the file cannot be read.
             UnusableProjectError: If the project cannot be used in this run.
         """
-        return self._cleans(self._match(index, choices.project_name), choices)
+        return self._cleans(self._match(index, choices), choices)
 
     def folder_choices(self, index: int, choices: FileChoices) -> tuple[Path, ...]:
         """Return the folders a file can go to, ending with the one it is in.
@@ -137,9 +218,11 @@ class FilePlanner:
             OSError: If the file cannot be read.
             UnusableProjectError: If the project cannot be used in this run.
         """
-        match = self._match(index, choices.project_name)
-        matched = (folder.path for folder in match.folders)
-        return (*matched, *choices.found_folders, match.source.parent)
+        match = self._match(index, choices)
+        matched = tuple(folder.path for folder in match.folders)
+        # New match words can match a folder that a person found before
+        found = (folder for folder in choices.found_folders if folder not in matched)
+        return (*matched, *found, match.source.parent)
 
     def date_options(self, index: int, choices: FileChoices) -> tuple[DateOption, ...]:
         """Return the dates that a person can give a file.
@@ -159,7 +242,7 @@ class FilePlanner:
         return list_date_options(
             source,
             name=choices.typed_name or source.name,
-            config=self._config(choices),
+            config=self.config_for(choices),
             command_date=self._command_date(choices),
         )
 
@@ -176,7 +259,7 @@ class FilePlanner:
         Raises:
             UnusableSettingsError: If the settings for the file cannot be used in this run.
         """
-        return parse_date_option(text, config=self._config(choices))
+        return parse_date_option(text, config=self.config_for(choices))
 
     def write_date(self, found: FoundDate, *, choices: FileChoices) -> str:
         """Return a date as it goes into the name of a file.
@@ -191,7 +274,7 @@ class FilePlanner:
         Raises:
             UnusableSettingsError: If the settings for the file cannot be used in this run.
         """
-        return written_date(found, config=self._config(replace(choices, date=found)))
+        return written_date(found, config=self.config_for(replace(choices, date=found)))
 
     def plan(self, index: int, choices: FileChoices) -> PlannedChange:
         """Plan a file from what a person chose for it.
@@ -209,10 +292,13 @@ class FilePlanner:
         """
         # Planning often needs only the name, which says nothing about a file that is gone
         self._sources[index].lstat()
-        match = self._match(index, choices.project_name)
-        waits = match.needs_project or match.needs_folder
-        if waits and self._mode is not Mode.CLEAN and not choices.asks_for_a_change:
-            return PlannedChange(plan=match, decision=starting_decision(match, attended=True))
+        self._refuse_unusable_date_format(choices.settings.date_format)
+        match = self._match(index, choices)
+        if choices.settings.overwrite_existing is not None:
+            match = replace(match, keep_backup=not choices.settings.overwrite_existing)
+        if self._is_untouched(match, choices):
+            plan = self._with_offered_name(match, choices)
+            return PlannedChange(plan=plan, decision=starting_decision(plan, attended=True))
 
         plan = self._with_name(match, choices)
         decision = Decision(
@@ -222,25 +308,37 @@ class FilePlanner:
         )
         return PlannedChange(plan=plan, decision=decision)
 
-    def _match(self, index: int, project_name: str | None) -> FilePlan:
-        """Return what a run would plan for a file in a project, working it out once."""
-        key = (index, project_name)
+    def _match(self, index: int, choices: FileChoices) -> FilePlan:
+        """Return what a run would plan for a file in a project, working it out once.
+
+        Only the project and the match words count, so the other choices keep the folders.
+        """
+        project_name = choices.project_name
+        user_terms = None if project_name is None else choices.settings.user_terms
+        key = (index, project_name, user_terms)
         if key not in self._matches:
             source = self._sources[index]
             self._matches[key] = (
                 self._unassigned(source)
                 if project_name is None
-                else self._catalog.plan_file(source, project_name=project_name)
+                else self._catalog.plan_file(
+                    source, project_name=project_name, user_terms=user_terms
+                )
             )
         return self._matches[key]
 
     def _unassigned(self, source: Path) -> FilePlan:
         """Plan a file that a person took out of the project the run gave it."""
-        config = self.settings_for(None).config
+        config = self._settings_for(None).config
         rules = unassigned_name_rules(
             config=config, options=self._options, cleans=self._mode.cleans
         )
         return plan_unassigned_file(source, source=source, config=config, rules=rules)
+
+    def _is_untouched(self, match: FilePlan, choices: FileChoices) -> bool:
+        """Report whether a file stays as it is until a person asks for a change."""
+        waits = match.needs_project or match.needs_folder
+        return waits and self._mode is not Mode.CLEAN and not choices.asks_for_a_change
 
     def _changes_by_default(self, match: FilePlan, choices: FileChoices) -> bool:
         """Report whether a file changes as the run says, rather than only when somebody asks."""
@@ -264,7 +362,17 @@ class FilePlanner:
         """Return the date from `--date`, read with the settings of the file."""
         if not self._mode.cleans:
             return None
-        return parse_date_option(self._options.date, config=self._config(choices))
+        return parse_date_option(self._options.date, config=self.config_for(choices))
+
+    def _with_offered_name(self, match: FilePlan, choices: FileChoices) -> FilePlan:
+        """Return the plan of an untouched file, offering the name its changed settings give."""
+        if not self._mode.cleans or not choices.settings.changes_names:
+            return match
+        # A date format that a person just made unusable is refused below instead
+        if choices.settings.date_format is None and self._date_option_problem(choices):
+            return match
+        cleaned = self._with_name(match, replace(choices, cleans=True))
+        return replace(match, suggested_name=cleaned.name)
 
     def _with_name(self, match: FilePlan, choices: FileChoices) -> FilePlan:
         """Return a plan with the name that the choices give."""
@@ -280,11 +388,16 @@ class FilePlanner:
             rules = replace(rules, cleans=False, keeps_extension=True)
         # The run planned the match with its own rules, unless it left the file untouched
         plan = match
-        if rules != run_rules or match.needs_project or name != match.source.name:
+        if (
+            rules != run_rules
+            or match.needs_project
+            or name != match.source.name
+            or choices.settings.changes_names
+        ):
             planned = plan_name(
                 match.source,
                 name=name,
-                config=self._config(choices),
+                config=self.config_for(choices),
                 rules=rules,
             )
             plan = replace(
@@ -301,6 +414,14 @@ class FilePlanner:
             return replace(plan, name=choices.typed_name, removed_words=())
         return plan
 
+    def _adds_date_of_run(self, match: FilePlan, choices: FileChoices) -> bool:
+        """Report whether an option of the run dates a file, also when its name is not cleaned."""
+        return (
+            self._mode.cleans
+            and self._options.option_needing_date_format is not None
+            and self._changes_by_default(match, choices)
+        )
+
     def _name_rules(
         self, match: FilePlan, choices: FileChoices, *, command_date: FoundDate | None
     ) -> NameRules:
@@ -316,10 +437,7 @@ class FilePlanner:
             return NameRules(
                 cleans=cleans, override_date=choices.date, override_source=DateSource.PERSON
             )
-        has_date_option = self._options.option_needing_date_format is not None
-        changes_date = cleans or (
-            self._mode.cleans and has_date_option and self._changes_by_default(match, choices)
-        )
+        changes_date = cleans or self._adds_date_of_run(match, choices)
         if changes_date and choices.typed_name is None:
             self._require_date_format(choices)
         return NameRules(
@@ -328,17 +446,30 @@ class FilePlanner:
             override_date=command_date if changes_date else None,
         )
 
+    @staticmethod
+    def _refuse_unusable_date_format(date_format: str | None) -> None:
+        """Refuse a format that a person typed for one file when it cannot be part of a name."""
+        if not date_format:
+            return
+        try:
+            sample = write_sample_date(date_format)
+        except ValueError as error:
+            raise UnusableSettingsError(UNWRITABLE_DATE_FORMAT_MESSAGE) from error
+        if byte_length(sample) > _MAX_DATE_BYTES:
+            raise UnusableSettingsError(LONG_DATE_FORMAT_MESSAGE)
+
     def _require_date_format(self, choices: FileChoices) -> None:
         """Refuse a date option that would do nothing."""
-        if not self._mode.cleans:
-            return
-        problem = date_format_problem(config=self._config(choices), options=self._options)
-        if problem is not None:
-            raise UnusableSettingsError(problem, ADD_DATE_FORMAT_HELP)
+        if self._mode.cleans and (problem := self._date_option_problem(choices)):
+            raise UnusableSettingsError(*problem)
 
-    def _config(self, choices: FileChoices) -> Config:
-        """Return the settings of a file, with a date format when a person chose a date."""
-        config = self.settings_for(choices.project_name).config
-        if config.date_format or choices.date is None or choices.date is NoDate.NO_DATE:
-            return config
-        return replace(config, date_format=DEFAULT_DATE_FORMAT)
+    def _date_option_problem(self, choices: FileChoices) -> tuple[str, ...]:
+        """Say why a date option does nothing with the settings of a file, then what to do about it."""
+        problem = date_format_problem(config=self.config_for(choices), options=self._options)
+        if problem is not None:
+            is_typed = choices.settings.date_format is not None
+            return problem, TYPE_DATE_FORMAT_HELP if is_typed else ADD_DATE_FORMAT_HELP
+        # Only some date formats make a short run of digits, such as 051224, read as a date
+        if self._options.date is not None and self._command_date(choices) is None:
+            return (UNREADABLE_DATE_MESSAGE.format(date=self._options.date),)
+        return ()

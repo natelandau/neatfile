@@ -53,6 +53,7 @@ LEFT_REASON_MESSAGES: dict[LeftReason, str] = {
     LeftReason.FOLDERS_TIED: "{count} folders match equally",
     LeftReason.NO_PROJECT: "you chose no project",
 }
+PERSON_SOURCE = "your choice"
 NUMBERED_MESSAGE = "numbered, because {name} is taken"
 DATE_SOURCE_MESSAGES: dict[DateSource, str] = {
     DateSource.NAME: "the name",
@@ -62,7 +63,7 @@ DATE_SOURCE_MESSAGES: dict[DateSource, str] = {
     DateSource.DOCUMENT: "the document",
     DateSource.CREATED: "the file's creation time",
     DateSource.MODIFIED: "the file's last change",
-    DateSource.PERSON: "your choice",
+    DateSource.PERSON: PERSON_SOURCE,
 }
 
 # Old names shorter than this tell the reader too little, so they get their own line
@@ -120,6 +121,8 @@ def _date_reading_line(planned: PlannedDate, other: date, *, symbols: Symbols) -
 def reason_lines(file: ResolvedFile, *, symbols: Symbols = UNICODE_SYMBOLS) -> tuple[str, ...]:
     """List the reasons to look closer at a planned change before it is applied.
 
+    Folders that match equally are no reason here, because the review screen shows them to choose.
+
     Args:
         file (ResolvedFile): The planned change.
         symbols (Symbols): The symbols the console can print.
@@ -129,8 +132,6 @@ def reason_lines(file: ResolvedFile, *, symbols: Symbols = UNICODE_SYMBOLS) -> t
     """
     plan = file.plan
     lines: list[str] = []
-    if plan.tied_count:
-        lines.append(LEFT_REASON_MESSAGES[LeftReason.FOLDERS_TIED].format(count=plan.tied_count))
     if plan.date is not None and plan.date.other_reading is not None and file.holds_planned_date:
         lines.append(_date_reading_line(plan.date, plan.date.other_reading, symbols=symbols))
     if file.numbered_from is not None:
@@ -216,7 +217,11 @@ def _changed_heading(
 def _change_notes(report: _Report, change: ChangedFile) -> tuple[str, ...]:
     """List what to know about a change beyond its new name, before or after it is made."""
     if report.kind.is_prediction:
-        return reason_lines(change.file, symbols=report.symbols)
+        reasons = reason_lines(change.file, symbols=report.symbols)
+        if not change.file.plan.tied_count:
+            return reasons
+        # Without a screen, only this line says that another folder matches as well
+        return (_left_reason(report, change.file, reason=LeftReason.FOLDERS_TIED), *reasons)
     return _outcome_lines(change)
 
 

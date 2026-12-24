@@ -5,6 +5,7 @@ import pytest
 
 from neatfile.cli import NO_PROJECT_MESSAGE
 from neatfile.features import journal_path, read_journal
+from neatfile.views.results import PERSON_SOURCE
 from tests.cli.conftest import run_cli, without_whitespace
 
 CHOOSE_HOME = ("p", *"home", "enter")
@@ -42,7 +43,7 @@ def test_one_run_files_into_two_projects(
     files, project_roots, press_on_screen, command, home_name, work_name
 ):
     """Verify each file goes to the project chosen for it, and one without a project stays."""
-    press_on_screen(*CHOOSE_HOME, "down", *CHOOSE_WORK, "enter")
+    press_on_screen(*CHOOSE_HOME, "down", *CHOOSE_WORK, "a")
 
     code = run(command, *files)
 
@@ -55,7 +56,7 @@ def test_one_run_files_into_two_projects(
 
 def test_undo_reverses_both_projects(files, press_on_screen):
     """Verify one undo puts back every file of the run, whatever project it went to."""
-    press_on_screen(*CHOOSE_HOME, "down", *CHOOSE_WORK, "enter")
+    press_on_screen(*CHOOSE_HOME, "down", *CHOOSE_WORK, "a")
     run("process", *files)
     assert [file.exists() for file in files] == [False, False, True]
 
@@ -67,15 +68,24 @@ def test_undo_reverses_both_projects(files, press_on_screen):
 def test_one_run_treats_each_file_its_own_way_and_undo_restores_them(
     files, create_file, project_roots, press_on_screen
 ):
-    """Verify one run can file, clean, and date files, and leave one alone."""
+    """Verify one run can file, clean, date, and set the options of files, and leave one alone."""
     untouched = create_file("damson 2024-02-01.txt", content="damson")
+    unmatched = create_file("elder qqq.txt", content="elder")
     date_keys = ("d", *"2025-03-31", "enter")
-    press_on_screen(*CHOOSE_HOME, "down", "c", "down", *date_keys, "enter")
+    option_keys = ("o", "down", "right", "down", "down", "right", *"budget", "enter", "enter")
+    press_on_screen(
+        *CHOOSE_HOME,
+        *("down", "c", "down", *date_keys),
+        *("down", "down", *CHOOSE_HOME, *option_keys),
+        "a",
+    )
 
-    assert run("process", *files, untouched) == 0
+    assert run("process", *files, untouched, unmatched) == 0
 
     folder = files[0].parent
     assert (project_roots["home"] / "Budget/budget-apple.txt").read_text() == "apple"
+    # The project separates words with a dash, and the name matches no folder
+    assert (project_roots["home"] / "Budget/elder qqq.txt").read_text() == "elder"
     assert {path.name: path.read_text() for path in folder.glob("*.txt")} == {
         "budget banana.txt": "banana",
         "2025-03-31 budget cherry.txt": "cherry",
@@ -84,13 +94,14 @@ def test_one_run_treats_each_file_its_own_way_and_undo_restores_them(
 
     assert run("undo", "--yes") == 0
     assert [file.read_text() for file in files] == ["apple", "banana", "cherry"]
+    assert unmatched.read_text() == "elder"
 
 
 def test_overwrite_rule_follows_the_files_project(files, project_roots, press_on_screen):
     """Verify a replaced file is backed up only when the project of the new file says so."""
     (project_roots["home"] / "Budget/budget-apple.txt").write_text("old")
     (project_roots["work"] / "Budget/2024-02-01_budget_banana.txt").write_text("old")
-    press_on_screen(*CHOOSE_HOME, "down", *CHOOSE_WORK, "enter")
+    press_on_screen(*CHOOSE_HOME, "down", *CHOOSE_WORK, "a")
 
     run("process", *files)
 
@@ -134,7 +145,7 @@ def test_terminal_without_a_screen_still_needs_a_project(
 
 def test_project_option_starts_every_file_in_that_project(files, project_roots, press_on_screen):
     """Verify `--project` applies to every file, and one of them can still go somewhere else."""
-    press_on_screen(*CHOOSE_HOME, "enter")
+    press_on_screen(*CHOOSE_HOME, "a")
 
     assert run("sort", "--project", "work", *files) == 0
 
@@ -144,7 +155,7 @@ def test_project_option_starts_every_file_in_that_project(files, project_roots, 
 
 def test_clean_files_one_file_into_a_project(files, project_roots, press_on_screen):
     """Verify `clean` can move a file that a person gave a project, and renames the others."""
-    press_on_screen(*CHOOSE_HOME, "enter")
+    press_on_screen(*CHOOSE_HOME, "a")
 
     assert run("clean", *files) == 0
 
@@ -175,7 +186,7 @@ def test_only_unusable_projects_open_no_screen(
 
 def test_date_format_can_come_from_the_project(files, project_roots, press_on_screen):
     """Verify `--date` works when only the chosen project says how to write dates."""
-    press_on_screen(*CHOOSE_WORK, "enter")
+    press_on_screen(*CHOOSE_WORK, "a")
 
     assert run("process", "--date", "2025-03-31", *files) == 0
 
@@ -211,7 +222,7 @@ def test_misspelled_setting_of_a_chosen_project_is_reported(
     write_projects(
         render_project_section("zoo", path=project_roots["home"], settings={"separatr": "dash"})
     )
-    press_on_screen("p", *"zoo", "enter", "enter")
+    press_on_screen("p", *"zoo", "enter", "a")
 
     run("process", *files)
 
@@ -220,9 +231,20 @@ def test_misspelled_setting_of_a_chosen_project_is_reported(
 
 def test_detail_names_each_files_own_project(files, press_on_screen, capsys):
     """Verify `-v` says which project a setting comes from, file by file."""
-    press_on_screen(*CHOOSE_HOME, "down", *CHOOSE_WORK, "enter")
+    press_on_screen(*CHOOSE_HOME, "down", *CHOOSE_WORK, "a")
 
     run("process", "-v", *files)
 
     shown = capsys.readouterr().out
     assert shown.count("from project home") == shown.count("from project work") == 1
+
+
+@pytest.mark.parametrize("args", [(), ("--date-only", "-f", "%Y")], ids=["cleaned", "date-only"])
+def test_detail_names_a_case_changed_for_one_file(files, press_on_screen, capsys, args):
+    """Verify `-v` explains a name with the case that a person chose for that file alone."""
+    clean = ("c",) if args else ()
+    press_on_screen(*CHOOSE_HOME, *clean, "o", "right", "enter", "a")
+
+    run("process", "-v", *args, *files)
+
+    assert f"upper, from {PERSON_SOURCE}" in capsys.readouterr().out

@@ -26,12 +26,12 @@ def run(*args: str):
     return error.value.code
 
 
-def test_enter_applies_the_reviewed_changes(create_file, press_on_screen):
+def test_a_applies_the_reviewed_changes(create_file, press_on_screen):
     """Verify the files move as the person left them, and the run is recorded."""
     first, second, third = (
         create_file(name, content=name) for name in ["baz qux.txt", "foo bar.txt", "waldo fred.txt"]
     )
-    press_on_screen("e", "2", "enter", "down", "space", "enter")
+    press_on_screen("e", "2", "enter", "down", "space", "a")
 
     code = run("clean", str(first), str(second), str(third), *CLEAN_ARGS)
 
@@ -45,14 +45,14 @@ def test_enter_applies_the_reviewed_changes(create_file, press_on_screen):
 
 
 @pytest.mark.parametrize(
-    ("key", "expected_code"),
-    [("q", 0), ("escape", 0), ("interrupt", 1)],
-    ids=["q", "escape", "ctrl-c"],
+    ("keys", "expected_code"),
+    [(("q", "y"), 0), (("interrupt",), 1)],
+    ids=["q", "ctrl-c"],
 )
-def test_closing_changes_nothing(create_file, press_on_screen, capsys, key, expected_code):
+def test_closing_changes_nothing(create_file, press_on_screen, capsys, keys, expected_code):
     """Verify leaving the screen moves no file and records nothing."""
     file = create_file("foo bar.txt")
-    press_on_screen("e", "2", "enter", key)
+    press_on_screen("e", "2", "enter", *keys)
 
     code = run("clean", str(file), *CLEAN_ARGS)
 
@@ -104,7 +104,7 @@ def test_screen_stays_closed_when_output_is_not_a_terminal(
     ("keys", "name"),
     [
         pytest.param(("q",), "foo-bar.txt", id="closed"),
-        pytest.param(("d", *"2025-03-31", "enter", "enter"), "2025-03-31-foo-bar.txt", id="dated"),
+        pytest.param(("d", *"2025-03-31", "enter", "a"), "2025-03-31-foo-bar.txt", id="dated"),
     ],
 )
 def test_screen_opens_when_nothing_changes(create_file, press_on_screen, keys, name):
@@ -128,7 +128,7 @@ def test_screen_stays_closed_when_no_file_was_found(press_on_screen, tmp_path):
 def test_file_without_a_folder_opens_the_screen(tmp_path, create_file, press_on_screen):
     """Verify a person can file something that matched nothing, also when no other file changes."""
     file = create_file("big orange bear.txt")
-    press_on_screen("f", *"dog", "enter", "enter")
+    press_on_screen("f", *"dog", "enter", "a")
 
     code = run("sort", str(file), "--project", "mock_jd_project")
 
@@ -139,7 +139,7 @@ def test_file_without_a_folder_opens_the_screen(tmp_path, create_file, press_on_
 def test_file_left_without_a_folder_exits_1(create_file, press_on_screen):
     """Verify applying the other files still reports the one that had no folder."""
     files = [create_file(name) for name in ["lazy dog.txt", "big orange bear.txt"]]
-    press_on_screen("enter")
+    press_on_screen("a")
 
     code = run("sort", *map(str, files), "--project", "mock_jd_project")
 

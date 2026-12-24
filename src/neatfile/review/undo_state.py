@@ -15,11 +15,12 @@ from neatfile.features import (
 from neatfile.views.result_trees import folder_label
 from neatfile.views.text import describe_age
 
-from .file_details import EditedField, SizedDetails, TextDetails
+from .closing_keys import ANSWER_KEYS, QUIT_HINT, ClosingKeys
+from .file_details import EditedField, ProblemDetails, SizedDetails, TextDetails
 from .file_list import FileList, ListRow
-from .layout import details_rows, two_panes
+from .layout import HINT_DIVIDER, details_rows, two_panes
 from .list_filter import NO_NAME_MATCHES_MESSAGE, ListFilter, ListKey
-from .review_labels import FILTER_KEYS, title_with_filter
+from .review_labels import CLEAR_FILTER_HINT, FILTER_HINT, FILTER_KEYS, title_with_filter
 from .screen_model import ScreenOutcome
 from .undo_details import UndoDetails
 
@@ -31,9 +32,8 @@ KEPT_LABEL = "kept"
 LET_GO_LABEL = "let go"
 _STATUS_LABELS = {UndoOutcome.KEPT: KEPT_LABEL, UndoOutcome.LET_GO: LET_GO_LABEL}
 
-PUT_BACK_HINT = "⏎ Put {count} back"
-REMOVE_HINT = "⏎ Remove {count} from the undo journal"
-NOTHING_TO_PUT_BACK_HINT = "⏎ Nothing to put back"
+PUT_BACK_HINT = "a put {count} back"
+REMOVE_HINT = "a remove {count} from the undo journal"
 KEEP_HINT = "space keep"
 RETURN_HINT = "space put back"
 LET_GO_HINT = "space let go"
@@ -91,6 +91,7 @@ class UndoState:
         self._list = FileList(self._ordered_rows())
         self._filter = ListFilter(self._list)
         self._is_filtering = False
+        self._closing = ClosingKeys()
 
     @property
     def kept(self) -> frozenset[JournalEntry]:
@@ -99,8 +100,13 @@ class UndoState:
 
     @property
     def results(self) -> tuple[UndoResult, ...]:
-        """Return what Enter does with each file as the screen shows it, in the order of the run."""
+        """Return what applying does with each file as the screen shows it, in the order of the run."""
         return self._results
+
+    @property
+    def takes_text(self) -> bool:
+        """Report whether typed characters go to the filter, rather than act as keys."""
+        return self._is_filtering
 
     def press(self, key: str) -> ScreenOutcome | None:
         """Change the state for one key.
@@ -119,15 +125,20 @@ class UndoState:
         if self._is_filtering:
             self._is_filtering = self._filter.press(key)
             return None
-        if key == "enter" and any(result.outcome.removes_entry for result in self._results):
-            return ScreenOutcome.APPLY
+        if self._closing.is_asking:
+            return self._closing.answer(key)
+        self._closing.message = None
         match self._filter.press_in_list(key):
-            case ListKey.CLOSE:
-                return ScreenOutcome.CLOSE
             case ListKey.START_FILTERING:
                 self._is_filtering = True
             case ListKey.UNHANDLED if key == "space":
                 self._keep_or_return()
+            case list_key:
+                return self._closing.press(
+                    list_key,
+                    can_apply=any(result.outcome.removes_entry for result in self._results),
+                    has_changes=bool(self._kept),
+                )
         return None
 
     def render(self, *, width: int, height: int) -> RenderableType:
@@ -151,6 +162,7 @@ class UndoState:
             keys=self._key_line(),
             width=width,
             height=height,
+            is_details_active=self._is_filtering,
         )
 
     # Changes
@@ -220,24 +232,28 @@ class UndoState:
             )
         if self._is_filtering:
             return EditedField("Filter", typed=self._filter.typed, message=None, details=details)
+        if self._closing.message is not None:
+            return ProblemDetails(self._closing.message, details=details)
         return details
 
     def _key_line(self) -> str:
         """Name the keys that do something now."""
         if self._is_filtering:
             return FILTER_KEYS
+        if self._closing.is_asking:
+            return ANSWER_KEYS
 
+        hints = []
         outcomes = [result.outcome for result in self._results]
         if put_back_count := outcomes.count(UndoOutcome.RESTORED):
-            hints = [PUT_BACK_HINT.format(count=put_back_count)]
+            hints.append(PUT_BACK_HINT.format(count=put_back_count))
         elif removed_count := sum(outcome.removes_entry for outcome in outcomes):
-            hints = [REMOVE_HINT.format(count=removed_count)]
-        else:
-            hints = [NOTHING_TO_PUT_BACK_HINT]
+            hints.append(REMOVE_HINT.format(count=removed_count))
+        hints.extend([QUIT_HINT, HINT_DIVIDER])
         if self._filter.text:
-            hints.append("esc clear filter")
+            hints.append(CLEAR_FILTER_HINT)
         selected = self._list.selected
         if selected is not None and outcomes[selected] in _SPACE_HINTS:
             hints.append(_SPACE_HINTS[outcomes[selected]])
-        hints.extend(["/ filter", "q quit"])
+        hints.append(FILTER_HINT)
         return "  ".join(hints)

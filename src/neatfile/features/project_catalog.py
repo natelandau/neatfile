@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from neatfile.config import (
@@ -134,12 +134,16 @@ class ProjectCatalog:
         """
         return self._open(name).settings
 
-    def plan_file(self, source: Path, *, project_name: str) -> FilePlan:
+    def plan_file(
+        self, source: Path, *, project_name: str, user_terms: tuple[str, ...] | None = None
+    ) -> FilePlan:
         """Plan one file the way a run with `--project` would.
 
         Args:
             source (Path): The file's absolute path, with its parent resolved.
             project_name (str): The project to match the file to.
+            user_terms (tuple[str, ...] | None): The words to match besides the name, or None for
+                those in the settings.
 
         Returns:
             FilePlan: Everything planned for the file.
@@ -149,11 +153,14 @@ class ProjectCatalog:
             UnusableProjectError: If the project cannot be used in this run.
         """
         opened = self._open(project_name)
-        self._prepare_model(opened)
+        config = opened.settings.config
+        if user_terms is not None:
+            config = replace(config, user_terms=user_terms)
+        self._prepare_model(project=opened.project, user_terms=config.user_terms)
         return plan_file(
             source,
             source=source,
-            config=opened.settings.config,
+            config=config,
             options=self._options,
             # Choosing a project always files, also in a run that otherwise only cleans
             mode=Mode.PROCESS if self._mode.cleans else Mode.SORT,
@@ -178,10 +185,9 @@ class ProjectCatalog:
         return tuple(problems)
 
     @staticmethod
-    def _prepare_model(opened: _OpenedProject) -> None:
+    def _prepare_model(*, project: Project, user_terms: tuple[str, ...]) -> None:
         """Download the similarity model when matching needs it, trying again after a failure."""
-        user_terms = opened.settings.config.user_terms
-        if not needs_model(project=opened.project, user_terms=user_terms):
+        if not needs_model(project=project, user_terms=user_terms):
             return
         try:
             model_download.fetch_model(is_screen_open=True)
