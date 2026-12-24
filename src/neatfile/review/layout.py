@@ -45,7 +45,9 @@ _ROW_MARKS_WIDTH = 6
 # A corner, a line, and a space on each side of a pane's title
 _TITLE_MARGIN = 6
 _HINT_GAP = re.compile(r" {2,}")
-_HINT_KEY = re.compile(r"(?:^|(?<=  ))[^ ]+")
+# Stands between the keys that end the screen and those that change a file
+HINT_DIVIDER = "│"
+_HINT_KEY = re.compile(rf"(?:^|(?<=  ))[^ {HINT_DIVIDER}|]+")
 _KEYS_INDENT = "  "
 # Symbols in the title and key line that a terminal without Unicode cannot print
 _ASCII_REPLACEMENTS = str.maketrans(
@@ -55,6 +57,7 @@ _ASCII_REPLACEMENTS = str.maketrans(
         "→": ">",
         "↑": "^",
         "↓": "v",
+        HINT_DIVIDER: "|",
         UNICODE_SYMBOLS.divider: ASCII_SYMBOLS.divider,
         UNICODE_SYMBOLS.ellipsis: ASCII_SYMBOLS.ellipsis,
     }
@@ -106,7 +109,8 @@ def _fitting_hints(keys: str, width: int, *, ellipsis: str) -> str:
     ends = [gap.start() for gap in _HINT_GAP.finditer(keys)]
     fitting = next((keys[:end] for end in reversed(ends) if cell_len(keys[:end]) <= width), None)
     if fitting:
-        return fitting
+        # With nothing after it, a divider divides nothing
+        return fitting.rstrip(f" {HINT_DIVIDER}|")
     first_hint = keys[: ends[0]] if ends else keys
     return shorten_middle(first_hint, width, ellipsis=ellipsis)
 

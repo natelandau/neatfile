@@ -18,7 +18,7 @@ from neatfile.views.text import describe_age
 from .closing_keys import ANSWER_KEYS, QUIT_HINT, ClosingKeys
 from .file_details import EditedField, ProblemDetails, SizedDetails, TextDetails
 from .file_list import FileList, ListRow
-from .layout import details_rows, two_panes
+from .layout import HINT_DIVIDER, details_rows, two_panes
 from .list_filter import NO_NAME_MATCHES_MESSAGE, ListFilter, ListKey
 from .review_labels import FILTER_KEYS, title_with_filter
 from .screen_model import ScreenOutcome
@@ -248,7 +248,7 @@ class UndoState:
             hints.append(PUT_BACK_HINT.format(count=put_back_count))
         elif removed_count := sum(outcome.removes_entry for outcome in outcomes):
             hints.append(REMOVE_HINT.format(count=removed_count))
-        hints.append(QUIT_HINT)
+        hints.extend([QUIT_HINT, HINT_DIVIDER])
         if self._filter.text:
             hints.append("esc clear filter")
         selected = self._list.selected

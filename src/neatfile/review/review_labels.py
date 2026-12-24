@@ -9,6 +9,7 @@ from neatfile.views.results import NAME_UNCHANGED_MESSAGE, reason_lines
 
 from .closing_keys import QUIT_HINT
 from .file_list import ListRow
+from .layout import HINT_DIVIDER
 from .project_picker import NO_PROJECT_LABEL
 
 WORTH_A_LOOK_GROUP = "Worth a look"
@@ -132,11 +133,11 @@ def list_keys(
         is_cleaned (bool): Whether the selected file gets a clean name.
 
     Returns:
-        str: The hints, with two spaces between them.
+        str: The hints, with two spaces between them and a divider after those that end the review.
     """
     # A narrow terminal leaves out the last hints, so the ways to end the review come first
     hints = [APPLY_HINT.format(count=change_count)] if change_count else []
-    hints.append(QUIT_HINT)
+    hints.extend([QUIT_HINT, HINT_DIVIDER])
     if is_filtered:
         hints.append("esc clear filter")
     if selected is not None:

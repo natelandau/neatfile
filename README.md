@@ -196,7 +196,7 @@ With `--yes`, or when the output goes to a file or a pipe, a file that matches t
 │                                                                              │
 │ 2 folders match equally                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-  a apply 4  q quit  c keep name  d date  p project  o options  ←→ folder
+  a apply 4  q quit  │  c keep name  d date  p project  o options  ←→ folder
 ```
 
 Each row shows the original name and the new name of a file. `Where` shows its folder in the project. If a name is dim, the file does not get that name now. `sort` keeps every name, so it has no `New name` column until you change a name. `clean` has a `Status` column in place of `Where` until you choose a project for a file.
