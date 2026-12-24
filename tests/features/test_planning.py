@@ -39,14 +39,15 @@ def sort_folders(tmp_path: Path) -> tuple[Project, tuple[Folder, Folder, Folder]
     return project, (folders[0], folders[1], folders[2])
 
 
-def _folder_project(tmp_path: Path) -> Project:
-    """Build a project over `tmp_path / "sorted"`, with the folder `alpha`.
+def _folder_project(tmp_path: Path, *, folders: tuple[str, ...] = ("alpha",)) -> Project:
+    """Build a project over `tmp_path / "sorted"` with the given folders.
 
     Returns:
         Project: The project.
     """
     root = tmp_path / "sorted"
-    (root / "alpha").mkdir(parents=True, exist_ok=True)
+    for folder in folders:
+        (root / folder).mkdir(parents=True, exist_ok=True)
     return Project(
         name="sorted", path=root, depth=1, project_type=ProjectType.FOLDER, strip_stopwords=True
     )
@@ -429,18 +430,9 @@ def _plan_into(
     Returns:
         FilePlan: The plan of the file.
     """
-    root = tmp_path / "project"
-    for folder in folders:
-        (root / folder).mkdir(parents=True)
+    project = _folder_project(tmp_path, folders=folders)
     file = tmp_path / "originals" / name
     file.touch()
-    project = Project(
-        name="project",
-        path=root,
-        depth=1,
-        project_type=ProjectType.FOLDER,
-        strip_stopwords=True,
-    )
     return build_run_plan(
         mode=mode, config=config, options=RunOptions(files=(file,)), project=project
     ).files[0]

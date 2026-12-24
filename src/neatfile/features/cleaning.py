@@ -27,9 +27,8 @@ from neatfile.utils.strings import (
     match_case,
     remove_inner_apostrophes,
     split_camel_case,
+    split_into_words,
     split_stopwords,
-    strip_special_chars,
-    tokenize_string,
     transform_case,
     truncate_to_bytes,
 )
@@ -274,6 +273,14 @@ def _plan_date(
     )
 
 
+def _match_case_words(config: Config) -> tuple[str, ...]:
+    """Return `match_case_list` in the form that filename words have.
+
+    Words never keep an inner apostrophe, so entries such as "McDonald's" must drop theirs to match.
+    """
+    return tuple(remove_inner_apostrophes(word) for word in config.match_case_list)
+
+
 def _filename_stopwords(config: Config) -> frozenset[str]:
     """Return the words to remove from filenames, honoring the user's additions and protections.
 
@@ -286,23 +293,19 @@ def _filename_stopwords(config: Config) -> frozenset[str]:
     """
     # Filename tokens never hold inner apostrophes, so "don't" must become "dont" to match
     added: set[str] = {remove_inner_apostrophes(word.lower()) for word in config.stopwords}
-    protected: set[str] = {
-        remove_inner_apostrophes(word.lower()) for word in config.match_case_list
-    }
+    protected: set[str] = {word.lower() for word in _match_case_words(config)}
     return frozenset((FILENAME_STOPWORDS | added) - protected)
 
 
-def _match_case_words(config: Config) -> tuple[str, ...]:
-    """Return `match_case_list` in the form that filename words have.
-
-    Words never keep an inner apostrophe, so entries such as "McDonald's" must drop theirs to match.
-    """
-    return tuple(remove_inner_apostrophes(word) for word in config.match_case_list)
-
-
-def _split_into_words(stem: str) -> list[str]:
-    """Return the words of a stem, without separators and other special characters."""
-    return strip_special_chars(tokenize_string(remove_inner_apostrophes(stem)))
+def _separate_filler_words(tokens: list[str], *, config: Config) -> tuple[list[str], list[str]]:
+    """Return the words to keep and the filler words to remove, which is none when the setting is off."""
+    if not config.strip_stopwords:
+        return tokens, []
+    return split_stopwords(
+        tokens=tokens,
+        stopwords=_filename_stopwords(config),
+        protected_words=PROTECTED_CAPITALIZED_WORDS,
+    )
 
 
 def name_words(stem: str, *, config: Config) -> NameWords:
@@ -315,9 +318,13 @@ def name_words(stem: str, *, config: Config) -> NameWords:
     Returns:
         NameWords: The words.
     """
-    whole = _split_into_words(stem)
-    split = split_camel_case(string_list=whole, match_case_list=_match_case_words(config))
-    return NameWords(whole=tuple(whole), split=tuple(split))
+    return _split_joined_words(split_into_words(stem), config=config)
+
+
+def _split_joined_words(tokens: list[str], *, config: Config) -> NameWords:
+    """Return words as written and split at the capitals that join them."""
+    split = split_camel_case(string_list=tokens, match_case_list=_match_case_words(config))
+    return NameWords(whole=tuple(tokens), split=tuple(split))
 
 
 def _kept_words(tokens: list[str], *, config: Config) -> NameWords:
@@ -326,19 +333,14 @@ def _kept_words(tokens: list[str], *, config: Config) -> NameWords:
     A part of a joined word that is a stopword is left out, because it would be removed as a word
     of its own.
     """
-    split = split_camel_case(string_list=tokens, match_case_list=_match_case_words(config))
-    if config.strip_stopwords:
-        split, _ = split_stopwords(
-            tokens=split,
-            stopwords=_filename_stopwords(config),
-            protected_words=PROTECTED_CAPITALIZED_WORDS,
-        )
-    return NameWords(whole=tuple(tokens), split=tuple(split))
+    words = _split_joined_words(tokens, config=config)
+    kept, _ = _separate_filler_words([*words.split], config=config)
+    return replace(words, split=tuple(kept))
 
 
 def _with_date_words(words: NameWords, *, new_date: str) -> NameWords:
     """Return `words` with the parts of the date in the new name, so folders named for a year match."""
-    date_words = tuple(_split_into_words(new_date))
+    date_words = tuple(split_into_words(new_date))
     return NameWords(whole=(*words.whole, *date_words), split=(*words.split, *date_words))
 
 
@@ -355,7 +357,7 @@ def _clean_tokens(stem: str, *, config: Config) -> tuple[list[str], tuple[str, .
             dropped, in name order; and the kept words as they were written.
     """
     match_case_list: tuple[str, ...] = _match_case_words(config)
-    tokens: list[str] = _split_into_words(stem)
+    tokens: list[str] = split_into_words(stem)
     pp.trace(f"CLEAN (split into words): {tokens}")
 
     if config.split_words:
@@ -363,17 +365,12 @@ def _clean_tokens(stem: str, *, config: Config) -> tuple[list[str], tuple[str, .
         pp.trace(f"CLEAN (split words): {tokens}")
 
     removed_words: tuple[str, ...] = ()
-    if config.strip_stopwords:
-        kept, removed = split_stopwords(
-            tokens=tokens,
-            stopwords=_filename_stopwords(config),
-            protected_words=PROTECTED_CAPITALIZED_WORDS,
-        )
-        # Keep original tokens if stripping stopwords would remove everything
-        if kept:
-            removed_words = tuple(word.lower() for word in removed)
-            tokens = kept
-        pp.trace(f"CLEAN (strip stopwords): {tokens}")
+    kept, removed = _separate_filler_words(tokens, config=config)
+    # Keep original tokens if stripping stopwords would remove everything
+    if kept:
+        removed_words = tuple(word.lower() for word in removed)
+        tokens = kept
+    pp.trace(f"CLEAN (strip stopwords): {tokens}")
 
     words = _kept_words(tokens, config=config)
 

@@ -132,6 +132,18 @@ def strip_special_chars(tokens: list[str]) -> list[str]:
     return [cleaned for token in tokens if (cleaned := re.sub(r"[\W_]", "", token))]
 
 
+def split_into_words(text: str) -> list[str]:
+    """Split a name into its words, so filenames and folder names are always compared alike.
+
+    Args:
+        text (str): The name to split.
+
+    Returns:
+        list[str]: The words, without separators, other special characters, or inner apostrophes.
+    """
+    return strip_special_chars(tokenize_string(remove_inner_apostrophes(text)))
+
+
 def split_stopwords(
     tokens: list[str], *, stopwords: frozenset[str], protected_words: frozenset[str] = frozenset()
 ) -> tuple[list[str], list[str]]:
