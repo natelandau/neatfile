@@ -306,11 +306,7 @@ def _dim_text(text: str, *, width: int, symbols: Symbols) -> Text:
 def _shown_name(entry: ListRow, name: str, *, width: int, symbols: Symbols) -> Text:
     """Return a filename that fits, with the date of the file standing out in it."""
     return shorten_styled(
-        name_with_date(
-            name,
-            date_text=entry.date_text,
-            uncertain_mark="~" if entry.is_date_uncertain else "",
-        ),
+        name_with_date(name, date_text=entry.date_text),
         width,
         ellipsis=symbols.ellipsis,
     )

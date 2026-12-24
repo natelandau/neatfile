@@ -176,14 +176,13 @@ def shorten_around(text: Text, place: int, width: int, *, ellipsis: str = "…")
     return Text.assemble(before, after)
 
 
-def name_with_date(name: str, *, date_text: str, uncertain_mark: str = "") -> Text:
+def name_with_date(name: str, *, date_text: str) -> Text:
     """Color the date in a filename, because a wrong date is easy to miss.
 
     Args:
         name (str): The filename.
         date_text (str): The date as written in the name, or an empty string. A name a person
             edited may not hold it, and then nothing is colored.
-        uncertain_mark (str): What to put before the date, if anything.
 
     Returns:
         Text: The name, safe to print.
@@ -193,9 +192,7 @@ def name_with_date(name: str, *, date_text: str, uncertain_mark: str = "") -> Te
     if not date_text or place < 0:
         return shown
     end = place + len(date_text)
-    return Text.assemble(
-        shown[:place], (f"{uncertain_mark}{shown.plain[place:end]}", "cyan"), shown[end:]
-    )
+    return Text.assemble(shown[:place], (shown.plain[place:end], "cyan"), shown[end:])
 
 
 def describe_age(ran_at: datetime, *, now: datetime) -> str:

@@ -702,18 +702,13 @@ def test_escape_while_typing_a_filter_clears_it(review, plan_file):
     assert "a_b.txt" in selected_line(state)
 
 
-def test_filter_ignores_the_mark_beside_an_uncertain_date(review, plan_file):
-    """Verify a name is found by its real text when its date is shown as uncertain."""
+def test_name_with_a_date_from_the_file_shows_exactly(review, plan_file):
+    """Verify nothing that is not in the new name shows inside it."""
     file = plan_file(
         "a.txt", "a_2024-02-01.txt", "Meetings", planned_date=planned_date(DateSource.CREATED)
     )
-    state = review(file)
-    assert "a_~2024-02-01.txt" in selected_line(state)
 
-    state.press("/")
-    type_text(state, "a_2024")
-
-    assert "2024-02-01" in selected_line(state)
+    assert " a_2024-02-01.txt " in selected_line(review(file))
 
 
 def test_clash_is_checked_again_after_a_change(review, plan_file):

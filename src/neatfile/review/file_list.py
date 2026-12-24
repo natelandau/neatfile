@@ -56,7 +56,6 @@ class ListRow:
             the note or status.
         needs_attention (bool): Whether to mark the row, because a person must look closer at it.
         date_text (str): The date as written in the name, which stands out when it is there.
-        is_date_uncertain (bool): Whether to mark the date as a guess.
         filter_names (tuple[str, ...]): The names the filter looks in. Empty means `name`.
     """
 
@@ -71,7 +70,6 @@ class ListRow:
     project: str = ""
     needs_attention: bool = False
     date_text: str = ""
-    is_date_uncertain: bool = False
     filter_names: tuple[str, ...] = ()
 
 

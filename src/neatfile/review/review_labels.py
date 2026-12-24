@@ -224,7 +224,6 @@ class ReviewLabels:
         Returns:
             ListRow: The row.
         """
-        date = file.plan.date
         changes = file.changes
         current_name = file.plan.source.name
         new_name = file.destination.name if file.included else name_when_included(file)
@@ -250,7 +249,6 @@ class ReviewLabels:
             project=project,
             needs_attention=needs_attention,
             date_text=file.plan.date_text if file.included else "",
-            is_date_uncertain=date is not None and date.source.is_timestamp,
             filter_names=(current_name, new_name),
         )
 

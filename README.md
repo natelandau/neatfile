@@ -175,11 +175,11 @@ With `--yes`, or when the output goes to a file or a pipe, a file that matches t
 │      Original                   New name                   Where             │
 │ Worth a look 2                                                               │
 │   ●! Invoice ACME 3-3-25.pdf    2025-03-03-in…acme-2.pdf   finance/invoices  │
-│ › ●  invoice budget.pdf         ~2025-11-20-i…budget.pdf   finance/budgets   │
+│ › ●  invoice budget.pdf         2025-11-20-in…-budget.pdf  finance/budgets   │
 │                                                                              │
 │ Ready 2                                                                      │
 │   ●  Invoice ACME…3 2025.pdf    2025-03-03-in…e-acme.pdf   finance/invoices  │
-│   ●  New campaign assets.zip    ~2025-11-20-n…assets.zip   marketing/c…aigns │
+│   ●  New campaign assets.zip    2025-11-20-ne…-assets.zip  marketing/c…aigns │
 │                                                                              │
 │ No folder found, will stay put 1                                             │
 │   ○  IMG_4431.jpg               2025-11-20-img-4431.jpg                      │
@@ -209,7 +209,7 @@ The list has these groups:
 -   `No change needed`: the file already has the right name and folder. You can still change it.
 -   `Not found`: a path in your command does not exist.
 
-A filled circle (`●`) marks a file that changes, and an empty circle (`○`) marks a file that does not. In these groups, an `!` means that the name was taken, so the file gets a number or replaces an existing file. After you move a file to a different project, an `!` marks each file to look at, and the details show the reason. A `~` before a date means that the date comes from the created or modified date of the file, because neatfile found no better one.
+A filled circle (`●`) marks a file that changes, and an empty circle (`○`) marks a file that does not. In these groups, an `!` means that the name was taken, so the file gets a number or replaces an existing file. After you move a file to a different project, an `!` marks each file to look at, and the details show the reason. If the name has no date, neatfile uses the created or modified date of the file. The details show where the date comes from.
 
 | Key | Action |
 | --- | --- |
