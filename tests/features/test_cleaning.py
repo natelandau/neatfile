@@ -20,8 +20,7 @@ from neatfile.features.cleaning import (
     written_date,
 )
 from neatfile.models import DateSource, FileDate, NameWords
-from neatfile.models.file import split_extension
-from neatfile.utils.strings import truncate_to_bytes
+from neatfile.utils.strings import split_extension, truncate_to_bytes
 
 
 def _planned_name(

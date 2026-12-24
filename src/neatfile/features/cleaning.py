@@ -17,7 +17,6 @@ from neatfile.constants import (
     InsertLocation,
     Separator,
 )
-from neatfile.models.file import split_extension
 from neatfile.models.match import NameWords
 from neatfile.models.plan import DateSource, FileDate, PlannedDate
 from neatfile.utils.strings import (
@@ -27,6 +26,7 @@ from neatfile.utils.strings import (
     match_case,
     remove_inner_apostrophes,
     split_camel_case,
+    split_extension,
     split_into_words,
     split_stopwords,
     transform_case,

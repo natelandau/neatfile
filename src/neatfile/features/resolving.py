@@ -8,9 +8,8 @@ from pathlib import Path
 
 from neatfile.constants import SEPARATOR_CHARACTERS
 from neatfile.models import Decision, FilePlan, ResolvedFile
-from neatfile.models.file import split_extension
 from neatfile.utils.paths import comparison_key, is_case_only_rename, path_exists
-from neatfile.utils.strings import byte_length, truncate_to_bytes
+from neatfile.utils.strings import byte_length, split_extension, truncate_to_bytes
 
 from .cleaning import MAX_FILENAME_BYTES
 

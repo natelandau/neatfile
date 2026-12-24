@@ -22,8 +22,7 @@ from neatfile.models import (
     Project,
     RunPlan,
 )
-from neatfile.models.file import split_extension
-from neatfile.utils.strings import guess_separator
+from neatfile.utils.strings import guess_separator, split_extension
 from neatfile.views.progress import track
 
 from .cleaning import clean_name, find_date_text, name_words, parse_date_option
