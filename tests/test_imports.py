@@ -7,6 +7,8 @@ from collections.abc import Callable
 
 import pytest
 
+from neatfile.utils.model_download import ensure_model
+
 
 def test_cli_import_does_not_load_numpy() -> None:
     """Verify importing the CLI leaves numpy unloaded so startup stays fast."""
@@ -130,6 +132,8 @@ def test_run_without_a_screen_loads_no_slow_module(create_file, slow_modules_aft
 
 def test_sort_loads_the_model_without_the_screen(create_file, slow_modules_after, tmp_path) -> None:
     """Verify a run that compares words loads neither the screen nor the download library."""
+    # A missing model is downloaded first, which does load the library
+    ensure_model()
     file = create_file("lazy dog.txt")
 
     assert slow_modules_after("sort", str(file), "-p", "animals", "--yes") == {"numpy"}
