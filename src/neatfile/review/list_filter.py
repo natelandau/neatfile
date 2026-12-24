@@ -12,9 +12,20 @@ class ListKey(Enum):
     """Name what a key pressed in a file list asks of the screen."""
 
     HANDLED = auto()
-    CLOSE = auto()
+    APPLY = auto()
+    ACCEPT = auto()
+    BACK = auto()
+    QUIT = auto()
     START_FILTERING = auto()
     UNHANDLED = auto()
+
+
+_ENDING_KEYS = {
+    "a": ListKey.APPLY,
+    "enter": ListKey.ACCEPT,
+    "escape": ListKey.BACK,
+    "q": ListKey.QUIT,
+}
 
 
 class ListFilter:
@@ -43,7 +54,7 @@ class ListFilter:
         self._files.set_filter("")
 
     def press_in_list(self, key: str) -> ListKey:
-        """Handle a key that every file list shares: move, clear the filter, close, or filter.
+        """Handle a key that every file list shares: move, filter, or end the review.
 
         Call it while no field takes the keys, so each screen handles only its own keys.
 
@@ -60,8 +71,8 @@ class ListFilter:
         match key:
             case "escape" if self.text:
                 self.clear()
-            case "q" | "escape":
-                return ListKey.CLOSE
+            case "a" | "enter" | "escape" | "q":
+                return _ENDING_KEYS[key]
             case "/":
                 self.open()
                 return ListKey.START_FILTERING

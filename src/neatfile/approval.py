@@ -98,7 +98,7 @@ def held_messages() -> Generator[None]:
 
 
 def approve_on_screen(model: "ScreenModel") -> None:
-    """Let a person change and approve what the full screen shows, and return once they press Enter.
+    """Let a person change and approve what the full screen shows, and return once they apply it.
 
     Args:
         model (ScreenModel): What to show, and what each key does. It holds the person's choices.

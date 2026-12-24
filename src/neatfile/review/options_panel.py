@@ -28,14 +28,15 @@ from .text_input import TextInput
 
 OPTIONS_TITLE = "Options"
 NONE_LABEL = "none"
-KEEP_BACKUP_LABEL = "back it up"
-OVERWRITE_LABEL = "overwrite it"
+KEEP_BACKUP_LABEL = "back up, then replace"
+OVERWRITE_LABEL = "replace, no backup"
+NO_OPTIONS_MESSAGE = "No option can change this file now. To clean its name, press c"
 CHANGED_SOURCE = "changed"
 DEFAULT_SOURCE = "default"
 COMMAND_SOURCE = "from the command"
 NAMED_SOURCE = "from {name}"
 SETTINGS_SOURCE = "from your settings"
-EDIT_HINT = "Enter to edit"
+EDIT_HINT = "Right to edit"
 
 _LABEL_WIDTH = 16
 _NARROWEST_VALUE = 12
@@ -57,7 +58,7 @@ OPTION_LABELS = {
     FileOption.SEPARATOR: "Separator",
     FileOption.DATE_FORMAT: "Date format",
     FileOption.MATCH_WORDS: "Match words",
-    FileOption.BACKUP: "If file exists",
+    FileOption.BACKUP: "Existing target",
 }
 # What an empty field shows, so a person knows what to type
 _EXAMPLES = {
@@ -173,6 +174,7 @@ class OptionsPanel:
         *,
         read: Callable[[], FileSettings],
         change: Callable[[ChangedSettings], str | None],
+        restore: Callable[[], None],
     ) -> None:
         """Start on the first option.
 
@@ -180,11 +182,13 @@ class OptionsPanel:
             read (Callable[[], FileSettings]): Returns the settings of the file as they are now.
             change (Callable[[ChangedSettings], str | None]): Gives the file other settings, or
                 returns the reason why it keeps the ones it has.
+            restore (Callable[[], None]): Drops every change since the panel opened.
         """
         self.rows = len(FileOption)
         self.error: str | None = None
         self._read = read
         self._change = change
+        self._restore = restore
         self._selected = next(iter(read().sources))
         self._top = 0
         self._typed: TextInput | None = None
@@ -213,6 +217,8 @@ class OptionsPanel:
             self._press_in_field(key, self._typed)
             return True
         if key == "escape":
+            self._restore()
+        if key in {"enter", "escape"}:
             return False
         settings = self._read()
         shown = tuple(settings.sources)
@@ -222,7 +228,7 @@ class OptionsPanel:
         elif key == "r":
             self._set(None)
         elif self.takes_text:
-            if key in {"enter", "left", "right"}:
+            if key in {"left", "right"}:
                 text = settings.text(self._selected)
                 self._typed = TextInput(text=text, cursor=len(text))
         elif key in {"left", "right"}:

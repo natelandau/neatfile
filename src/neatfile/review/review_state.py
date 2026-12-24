@@ -15,6 +15,7 @@ from neatfile.models import (
     DateSource,
     Decision,
     FileChoices,
+    FilePlan,
     LeftReason,
     ResolvedFile,
     RunPlan,
@@ -23,6 +24,7 @@ from neatfile.models.file import split_extension
 from neatfile.projects import UnusableSettingsError
 from neatfile.utils.paths import path_exists
 
+from .closing_keys import ANSWER_KEYS, ClosingKeys
 from .date_picker import DatePicker
 from .file_details import (
     CHOOSE_PROJECT_MESSAGE,
@@ -43,23 +45,26 @@ from .file_list import FileList, ListRow
 from .folder_search import FolderSearch
 from .layout import DETAILS_TITLE, ListColumns, details_rows, two_panes
 from .list_filter import NO_NAME_MATCHES_MESSAGE, ListFilter, ListKey
-from .options_panel import OPTIONS_TITLE, FileOption, FileSettings, OptionsPanel
+from .options_panel import (
+    NO_OPTIONS_MESSAGE,
+    OPTIONS_TITLE,
+    FileOption,
+    FileSettings,
+    OptionsPanel,
+)
 from .project_picker import NO_PROJECT_LABEL, ProjectPicker
 from .review_labels import (
     ALL_FILES_GROUP,
-    APPLY_HINT,
     CHANGE_OPTION_KEYS,
     CHOOSE_DATE_KEYS,
     CHOOSE_PROJECT_KEYS,
     EDIT_OPTION_KEYS,
-    FILE_HINT,
     FILTER_KEYS,
     FIND_FOLDER_KEYS,
     GROUPS,
     NO_CHANGE_GROUP,
     NO_FOLDER_GROUP,
     READY_GROUP,
-    RENAME_FILES_HINT,
     RENAME_KEYS,
     ReviewLabels,
     is_untouched,
@@ -80,6 +85,17 @@ class _Renaming:
 
     typed: TextInput
     error: str | None = None
+
+
+@dataclass(frozen=True)
+class _FileState:
+    """Hold everything the screen knows about one file, to go back to it."""
+
+    choices: FileChoices
+    plan: FilePlan
+    decision: Decision
+    folder_place: int
+    replaced_name: str | None
 
 
 _KEYS_WHILE_OPEN: Mapping[type, str] = {
@@ -105,6 +121,7 @@ class ReviewState:
         self._planner = planner
         self._plans = list(plan.files)
         self._choices = [planner.starting_choices(file) for file in plan.files]
+        self._starting_choices = list(self._choices)
         # Which folder choice is current, because a file's own folder can also be a match
         self._folder_places = [0] * len(self._plans)
         # Names a person typed and then replaced by a clean one, offered again for editing
@@ -118,7 +135,6 @@ class ReviewState:
         self._files: tuple[ResolvedFile, ...] = ()
         self._files = self._resolve()
         self._change_count = self._count_changes()
-        self._apply_hint = self._choose_apply_hint()
         # A file keeps its place in the list, so its group is settled when the screen opens
         self._groups = {
             index: ALL_FILES_GROUP if self._starts_without_projects else opening_group(file)
@@ -131,6 +147,7 @@ class ReviewState:
         self._mode: (
             _Renaming | FolderSearch | ProjectPicker | DatePicker | OptionsPanel | ListFilter | None
         ) = None
+        self._closing = ClosingKeys()
 
     @property
     def plan(self) -> RunPlan:
@@ -158,6 +175,13 @@ class ReviewState:
         return {
             plan.source: choices for plan, choices in zip(self._plans, self._choices, strict=True)
         }
+
+    @property
+    def takes_text(self) -> bool:
+        """Report whether typed characters go to a text field, rather than act as keys."""
+        if isinstance(self._mode, OptionsPanel):
+            return self._mode.is_typing
+        return self._mode is not None
 
     def press(self, key: str) -> ScreenOutcome | None:
         """Change the state for one key.
@@ -213,16 +237,23 @@ class ReviewState:
     # Keys
 
     def _press_in_list(self, key: str) -> ScreenOutcome | None:
-        """Move, close, or change the selected file."""
-        if key == "enter" and self._change_count:
-            return ScreenOutcome.APPLY
+        """Move, change the selected file, or end the review."""
+        if self._closing.is_asking:
+            return self._closing.answer(key)
+        self._closing.message = None
         match self._filter.press_in_list(key):
-            case ListKey.CLOSE:
-                return ScreenOutcome.CLOSE
+            case ListKey.HANDLED:
+                pass
             case ListKey.START_FILTERING:
                 self._mode = self._filter
             case ListKey.UNHANDLED:
                 self._press_on_file(key)
+            case list_key:
+                return self._closing.press(
+                    list_key,
+                    can_apply=self._change_count > 0,
+                    has_changes=self._choices != self._starting_choices,
+                )
         return None
 
     def _press_on_file(self, key: str) -> None:
@@ -349,16 +380,31 @@ class ReviewState:
         """List the options of a file, or say why its settings cannot be used."""
         read = partial(self._file_settings, index)
         try:
-            read()
+            has_options = bool(read().sources)
         except UnusableSettingsError as error:
             return str(error)
-        self._mode = OptionsPanel(read=read, change=partial(self._change_settings, index))
+        if not has_options:
+            return NO_OPTIONS_MESSAGE
+        before = _FileState(
+            choices=self._choices[index],
+            plan=self._plans[index],
+            decision=self._decisions[index],
+            folder_place=self._folder_places[index],
+            replaced_name=self._replaced_names.get(index),
+        )
+        self._mode = OptionsPanel(
+            read=read,
+            change=partial(self._change_settings, index),
+            restore=partial(self._restore, index, before),
+        )
         return None
 
     def _file_settings(self, index: int) -> FileSettings:
         """Return the settings of a file as they are now."""
         choices = self._choices[index]
         effective = self._planner.effective_settings(index, choices)
+        if self._files[index].replaces_existing:
+            effective |= {FileOption.BACKUP.value}
         return FileSettings(
             config=self._planner.config_for(choices),
             changed=choices.settings,
@@ -387,6 +433,17 @@ class ReviewState:
         self._plans[index] = change.plan
         self._decide(index, change.decision)
         return None
+
+    def _restore(self, index: int, before: _FileState) -> None:
+        """Give a file back what it had when its options opened."""
+        self._choices[index] = before.choices
+        self._plans[index] = before.plan
+        self._folder_places[index] = before.folder_place
+        if before.replaced_name is None:
+            self._replaced_names.pop(index, None)
+        else:
+            self._replaced_names[index] = before.replaced_name
+        self._decide(index, before.decision)
 
     def _toggle_cleaning(self, index: int) -> str | None:
         """Clean a file's name, or stop cleaning it. A typed name always gives way to a clean one."""
@@ -519,7 +576,6 @@ class ReviewState:
             if place == index or (new is not old and new != old):
                 self._rows[place] = self._row(place)
         self._change_count = self._count_changes()
-        self._apply_hint = self._choose_apply_hint()
         self._list.replace_rows(self._ordered_rows())
 
     def _name_projects_when_they_differ(self) -> None:
@@ -530,7 +586,7 @@ class ReviewState:
             self._rows = {place: self._row(place) for place in self._rows}
 
     def _count_changes(self) -> int:
-        """Return how many files Enter changes, also those hidden by the filter."""
+        """Return how many files change, also those hidden by the filter."""
         return sum(file.changes for file in self._files)
 
     def _resolve(self) -> tuple[ResolvedFile, ...]:
@@ -549,13 +605,6 @@ class ReviewState:
         return self._path_checks[path]
 
     # Facts about the files
-
-    def _choose_apply_hint(self) -> str:
-        """Choose the hint for what Enter does to the files that change."""
-        in_projects = {file.plan.project is not None for file in self._files if file.changes}
-        if in_projects == {True, False}:
-            return APPLY_HINT
-        return FILE_HINT if True in in_projects else RENAME_FILES_HINT
 
     @property
     def _sorts(self) -> bool:
@@ -672,8 +721,8 @@ class ReviewState:
                 return EditedField("Name", typed=typed, message=error, details=details)
             case ListFilter(typed=typed):
                 return EditedField("Filter", typed=typed, message=None, details=details)
-            case _ if self._problem is not None:
-                return ProblemDetails(self._problem, details=details)
+            case _ if (problem := self._problem or self._closing.message) is not None:
+                return ProblemDetails(problem, details=details)
             case _:
                 return details
 
@@ -704,11 +753,12 @@ class ReviewState:
             return EDIT_OPTION_KEYS if self._mode.takes_text else CHANGE_OPTION_KEYS
         if self._mode is not None:
             return _KEYS_WHILE_OPEN[type(self._mode)]
+        if self._closing.is_asking:
+            return ANSWER_KEYS
 
         index = self._selected_file
         return list_keys(
             change_count=self._change_count,
-            apply_hint=self._apply_hint,
             is_filtered=bool(self._filter.text),
             selected=None if index is None else self._files[index],
             has_folder_choices=index is not None and self._has_folder_choices(index),

@@ -170,7 +170,7 @@ class FilePlanner:
         return self.settings_for(choices.project_name).origins[name][-1]
 
     def effective_settings(self, index: int, choices: FileChoices) -> frozenset[str]:
-        """Return the settings that can change what happens to a file, so a screen offers no others.
+        """Return the settings that can change the name or folder of a file, so a screen offers no others.
 
         Args:
             index (int): The file's place in the plan.
@@ -195,7 +195,6 @@ class FilePlanner:
             "separator": shows_clean_name or has_date,
             "date_format": has_date,
             "user_terms": choices.project_name is not None,
-            "overwrite_existing": True,
         }
         return frozenset(name for name, has_effect in effects.items() if has_effect)
 

@@ -7,6 +7,7 @@ from neatfile.utils.paths import display_path
 from neatfile.views.result_trees import count_files, folder_label
 from neatfile.views.results import NAME_UNCHANGED_MESSAGE, reason_lines
 
+from .closing_keys import QUIT_HINT
 from .file_list import ListRow
 from .project_picker import NO_PROJECT_LABEL
 
@@ -38,13 +39,10 @@ RENAME_KEYS = "⏎ accept  esc cancel"
 FIND_FOLDER_KEYS = "⏎ choose  ↑↓ select  pgup pgdn page  esc cancel"
 CHOOSE_DATE_KEYS = "⏎ choose  ↑↓ select  type a date  esc cancel"
 CHOOSE_PROJECT_KEYS = "⏎ choose  ↑↓ select  type to narrow  esc cancel"
-CHANGE_OPTION_KEYS = "↑↓ select  ←→ change  r default  esc close"
-EDIT_OPTION_KEYS = "↑↓ select  ⏎ edit  r default  esc close"
+CHANGE_OPTION_KEYS = "⏎ keep  ↑↓ select  ←→ change  r default  esc cancel"
+EDIT_OPTION_KEYS = "⏎ keep  ↑↓ select  → edit  r default  esc cancel"
 FILTER_KEYS = "⏎ keep filter  ↑↓ select  esc clear"
-FILE_HINT = "⏎ File {count}"
-RENAME_FILES_HINT = "⏎ Rename {count}"
-APPLY_HINT = "⏎ Apply {count}"
-NOTHING_INCLUDED_HINT = "⏎ Nothing included"
+APPLY_HINT = "a apply {count}"
 CHOOSE_FOLDER_HINT = "←→ folder"
 FIND_FOLDER_HINT = "f find folder"
 CHOOSE_PROJECT_HINT = "p project"
@@ -117,7 +115,6 @@ def name_when_included(file: ResolvedFile) -> str:
 def list_keys(
     *,
     change_count: int,
-    apply_hint: str,
     is_filtered: bool,
     selected: ResolvedFile | None,
     has_folder_choices: bool,
@@ -127,8 +124,7 @@ def list_keys(
     """Name the keys that do something in the list.
 
     Args:
-        change_count (int): How many files Enter changes.
-        apply_hint (str): What Enter does, with a place for the count.
+        change_count (int): How many files change.
         is_filtered (bool): Whether a filter hides files.
         selected (ResolvedFile | None): The selected file, or None when no file can be changed.
         has_folder_choices (bool): Whether the selected file can go to more than one folder.
@@ -138,9 +134,10 @@ def list_keys(
     Returns:
         str: The hints, with two spaces between them.
     """
-    hints = [apply_hint.format(count=change_count) if change_count else NOTHING_INCLUDED_HINT]
+    # A narrow terminal leaves out the last hints, so the ways to end the review come first
+    hints = [APPLY_HINT.format(count=change_count)] if change_count else []
+    hints.append(QUIT_HINT)
     if is_filtered:
-        # First, because without it the only way out that a narrow terminal names is to quit
         hints.append("esc clear filter")
     if selected is not None:
         hints.extend([KEEP_NAME_HINT if is_cleaned else CLEAN_HINT, CHOOSE_DATE_HINT])
@@ -154,7 +151,7 @@ def list_keys(
         hints.append(RENAME_HINT)
         if selected.plan.project is not None:
             hints.append(FIND_FOLDER_HINT)
-    hints.extend(["/ filter", "q quit"])
+    hints.append("/ filter")
     return "  ".join(hints)
 
 

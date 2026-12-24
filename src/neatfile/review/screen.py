@@ -146,7 +146,7 @@ class _KeySender:
         bindings = KeyBindings()
         for key in _KEY_NAMES:
             bindings.add(key, eager=key is Keys.Escape)(self._press_named)
-        bindings.add(Keys.BracketedPaste)(self._press_characters)
+        bindings.add(Keys.BracketedPaste)(self._press_pasted)
         bindings.add(Keys.Any)(self._press_typed)
         return bindings
 
@@ -167,6 +167,11 @@ class _KeySender:
     def _press_typed(self, event: KeyPressEvent) -> None:
         # This also gets the keys that have a name in prompt_toolkit but not here
         if not isinstance(event.key_sequence[0].key, Keys):
+            self._press_characters(event)
+
+    def _press_pasted(self, event: KeyPressEvent) -> None:
+        # In a list, a letter of the pasted text could apply every change
+        if self._model.takes_text:
             self._press_characters(event)
 
     def _press_characters(self, event: KeyPressEvent) -> None:

@@ -43,7 +43,7 @@ def test_one_run_files_into_two_projects(
     files, project_roots, press_on_screen, command, home_name, work_name
 ):
     """Verify each file goes to the project chosen for it, and one without a project stays."""
-    press_on_screen(*CHOOSE_HOME, "down", *CHOOSE_WORK, "enter")
+    press_on_screen(*CHOOSE_HOME, "down", *CHOOSE_WORK, "a")
 
     code = run(command, *files)
 
@@ -56,7 +56,7 @@ def test_one_run_files_into_two_projects(
 
 def test_undo_reverses_both_projects(files, press_on_screen):
     """Verify one undo puts back every file of the run, whatever project it went to."""
-    press_on_screen(*CHOOSE_HOME, "down", *CHOOSE_WORK, "enter")
+    press_on_screen(*CHOOSE_HOME, "down", *CHOOSE_WORK, "a")
     run("process", *files)
     assert [file.exists() for file in files] == [False, False, True]
 
@@ -72,12 +72,12 @@ def test_one_run_treats_each_file_its_own_way_and_undo_restores_them(
     untouched = create_file("damson 2024-02-01.txt", content="damson")
     unmatched = create_file("elder qqq.txt", content="elder")
     date_keys = ("d", *"2025-03-31", "enter")
-    option_keys = ("o", "down", "right", "down", "down", "enter", *"budget", "enter", "escape")
+    option_keys = ("o", "down", "right", "down", "down", "right", *"budget", "enter", "enter")
     press_on_screen(
         *CHOOSE_HOME,
         *("down", "c", "down", *date_keys),
         *("down", "down", *CHOOSE_HOME, *option_keys),
-        "enter",
+        "a",
     )
 
     assert run("process", *files, untouched, unmatched) == 0
@@ -101,7 +101,7 @@ def test_overwrite_rule_follows_the_files_project(files, project_roots, press_on
     """Verify a replaced file is backed up only when the project of the new file says so."""
     (project_roots["home"] / "Budget/budget-apple.txt").write_text("old")
     (project_roots["work"] / "Budget/2024-02-01_budget_banana.txt").write_text("old")
-    press_on_screen(*CHOOSE_HOME, "down", *CHOOSE_WORK, "enter")
+    press_on_screen(*CHOOSE_HOME, "down", *CHOOSE_WORK, "a")
 
     run("process", *files)
 
@@ -145,7 +145,7 @@ def test_terminal_without_a_screen_still_needs_a_project(
 
 def test_project_option_starts_every_file_in_that_project(files, project_roots, press_on_screen):
     """Verify `--project` applies to every file, and one of them can still go somewhere else."""
-    press_on_screen(*CHOOSE_HOME, "enter")
+    press_on_screen(*CHOOSE_HOME, "a")
 
     assert run("sort", "--project", "work", *files) == 0
 
@@ -155,7 +155,7 @@ def test_project_option_starts_every_file_in_that_project(files, project_roots, 
 
 def test_clean_files_one_file_into_a_project(files, project_roots, press_on_screen):
     """Verify `clean` can move a file that a person gave a project, and renames the others."""
-    press_on_screen(*CHOOSE_HOME, "enter")
+    press_on_screen(*CHOOSE_HOME, "a")
 
     assert run("clean", *files) == 0
 
@@ -186,7 +186,7 @@ def test_only_unusable_projects_open_no_screen(
 
 def test_date_format_can_come_from_the_project(files, project_roots, press_on_screen):
     """Verify `--date` works when only the chosen project says how to write dates."""
-    press_on_screen(*CHOOSE_WORK, "enter")
+    press_on_screen(*CHOOSE_WORK, "a")
 
     assert run("process", "--date", "2025-03-31", *files) == 0
 
@@ -222,7 +222,7 @@ def test_misspelled_setting_of_a_chosen_project_is_reported(
     write_projects(
         render_project_section("zoo", path=project_roots["home"], settings={"separatr": "dash"})
     )
-    press_on_screen("p", *"zoo", "enter", "enter")
+    press_on_screen("p", *"zoo", "enter", "a")
 
     run("process", *files)
 
@@ -231,7 +231,7 @@ def test_misspelled_setting_of_a_chosen_project_is_reported(
 
 def test_detail_names_each_files_own_project(files, press_on_screen, capsys):
     """Verify `-v` says which project a setting comes from, file by file."""
-    press_on_screen(*CHOOSE_HOME, "down", *CHOOSE_WORK, "enter")
+    press_on_screen(*CHOOSE_HOME, "down", *CHOOSE_WORK, "a")
 
     run("process", "-v", *files)
 
@@ -243,7 +243,7 @@ def test_detail_names_each_files_own_project(files, press_on_screen, capsys):
 def test_detail_names_a_case_changed_for_one_file(files, press_on_screen, capsys, args):
     """Verify `-v` explains a name with the case that a person chose for that file alone."""
     clean = ("c",) if args else ()
-    press_on_screen(*CHOOSE_HOME, *clean, "o", "right", "escape", "enter")
+    press_on_screen(*CHOOSE_HOME, *clean, "o", "right", "enter", "a")
 
     run("process", "-v", *args, *files)
 

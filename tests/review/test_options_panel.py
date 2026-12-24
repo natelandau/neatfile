@@ -3,7 +3,7 @@
 import pytest
 
 from neatfile.constants import Mode
-from neatfile.review.options_panel import OPTION_LABELS, FileOption
+from neatfile.review.options_panel import NO_OPTIONS_MESSAGE, OPTION_LABELS, FileOption
 from neatfile.utils.model_download import ModelDownloadError
 from neatfile.views.text import UNICODE_SYMBOLS
 from tests.review.conftest import (
@@ -27,9 +27,9 @@ def select_option(state, place):
 
 
 def set_text(state, place, text):
-    """Type the value of an option and close the panel when the value is accepted."""
+    """Type the value of an option, and leave the panel open."""
     select_option(state, place)
-    state.press("enter")
+    state.press("right")
     erase_all(state)
     type_text(state, text)
     state.press("enter")
@@ -42,7 +42,13 @@ def change_option(state, place):
     else:
         select_option(state, place)
         state.press("right")
-    state.press("escape")
+    state.press("enter")
+
+
+def add_target(project_roots, name="2024-02-01_budget_report.pdf"):
+    """Put a different file where the file is going."""
+    (project_roots["work"] / "Budget").mkdir(exist_ok=True)
+    (project_roots["work"] / "Budget" / name).touch()
 
 
 def make_taxes_folder(project_roots):
@@ -54,7 +60,7 @@ def make_taxes_folder(project_roots):
 
 @pytest.mark.parametrize("mode", [Mode.CLEAN, Mode.PROCESS])
 def test_changed_option_shows_in_the_list_at_once(review, mode):
-    """Verify a person sees the new name while the panel is open, and keeps it after Esc."""
+    """Verify a person sees the new name while the panel is open, and keeps it after Enter."""
     state = review(NAME, mode=mode, project_name="work")
     select_option(state, SEPARATOR)
     before = state.decisions[0].name
@@ -64,7 +70,7 @@ def test_changed_option_shows_in_the_list_at_once(review, mode):
 
     assert changed != before
     assert changed in selected_line(state)
-    state.press("escape")
+    state.press("enter")
     assert state.decisions[0].name == changed
 
 
@@ -86,14 +92,15 @@ def test_values_go_round_in_both_directions(review):
 
 
 @pytest.mark.parametrize("place", [CASE, SEPARATOR, DATE_FORMAT, MATCH_WORDS, BACKUP])
-def test_r_returns_an_option_to_its_default(review, place):
+def test_r_returns_an_option_to_its_default(review, project_roots, place):
     """Verify each option can follow the settings again, also those of another project."""
+    add_target(project_roots)
     state = review(NAME, project_name="work")
     before = state.plan.files[0], state.decisions
     change_option(state, place)
 
     select_option(state, place)
-    press_all(state, "r", "escape")
+    press_all(state, "r", "enter")
 
     assert (state.plan.files[0], state.decisions) == before
     choose_project(state, "home")
@@ -119,7 +126,7 @@ def test_escape_closes_the_field_before_the_panel(review):
     state = review(NAME, project_name="work")
     before = state.decisions
     select_option(state, DATE_FORMAT)
-    press_all(state, "enter", "x", "escape")
+    press_all(state, "right", "x", "escape")
     assert state.decisions == before
 
     press_all(state, "up", "right")
@@ -172,7 +179,7 @@ def test_matched_folder_a_person_chose_stays_a_choice(review, project_roots):
     assert state.decisions[0].folder == budget
 
     select_option(state, MATCH_WORDS)
-    press_all(state, "r", "escape")
+    press_all(state, "r", "enter")
 
     assert state.decisions[0].folder == budget
     state.press("right")
@@ -195,8 +202,9 @@ def test_name_option_drops_a_typed_name_and_e_offers_it_again(review, place):
 
 
 @pytest.mark.parametrize("place", [MATCH_WORDS, BACKUP])
-def test_other_options_keep_a_typed_name(review, place):
+def test_other_options_keep_a_typed_name(review, project_roots, place):
     """Verify an option that does not change names leaves a typed one alone."""
+    add_target(project_roots, "my own.pdf")
     state = review(NAME, project_name="work")
     rename(state, "my own.pdf")
 
@@ -205,13 +213,13 @@ def test_other_options_keep_a_typed_name(review, place):
     assert state.decisions[0].name == "my own.pdf"
 
 
-@pytest.mark.parametrize("keys", [("r",), ("down", "down", "enter", "enter")])
+@pytest.mark.parametrize("keys", [("r",), ("down", "down", "right", "enter")])
 def test_keeping_a_value_keeps_a_typed_name(review, keys):
     """Verify looking at the options, without a change, drops nothing."""
     state = review(NAME, project_name="work")
     rename(state, "my own.pdf")
 
-    press_all(state, "o", *keys, "escape")
+    press_all(state, "o", *keys, "enter")
 
     assert state.decisions[0].name == "my own.pdf"
 
@@ -242,12 +250,11 @@ def test_changed_option_leaves_an_untouched_file_alone(review):
 @pytest.mark.parametrize(
     ("mode", "project_name", "keys", "expected"),
     [
-        (Mode.PROCESS, None, (), {CASE, SEPARATOR, DATE_FORMAT, BACKUP}),
-        (Mode.PROCESS, "work", (), {CASE, SEPARATOR, DATE_FORMAT, MATCH_WORDS, BACKUP}),
-        (Mode.SORT, "work", (), {MATCH_WORDS, BACKUP}),
-        (Mode.SORT, "work", ("c",), {CASE, SEPARATOR, DATE_FORMAT, MATCH_WORDS, BACKUP}),
-        (Mode.CLEAN, None, (), {CASE, SEPARATOR, DATE_FORMAT, BACKUP}),
-        (Mode.CLEAN, None, ("c",), {BACKUP}),
+        (Mode.PROCESS, None, (), {CASE, SEPARATOR, DATE_FORMAT}),
+        (Mode.PROCESS, "work", (), {CASE, SEPARATOR, DATE_FORMAT, MATCH_WORDS}),
+        (Mode.SORT, "work", (), {MATCH_WORDS}),
+        (Mode.SORT, "work", ("c",), {CASE, SEPARATOR, DATE_FORMAT, MATCH_WORDS}),
+        (Mode.CLEAN, None, (), {CASE, SEPARATOR, DATE_FORMAT}),
     ],
 )
 def test_panel_lists_only_options_with_an_effect(review, mode, project_name, keys, expected):
@@ -259,6 +266,50 @@ def test_panel_lists_only_options_with_an_effect(review, mode, project_name, key
     shown = details(state)
     labels = [OPTION_LABELS[option] for option in FileOption]
     assert {place for place, label in enumerate(labels) if label in shown} == expected
+
+
+def test_target_option_shows_only_for_a_file_that_would_be_replaced(review, project_roots):
+    """Verify a person is asked about an existing target only when there is one."""
+    add_target(project_roots)
+    state = review(NAME, project_name="work")
+    state.press("o")
+    assert OPTION_LABELS[FileOption.BACKUP] in details(state)
+
+    # Another separator gives a name that is free
+    press_all(state, "down", "right")
+
+    assert OPTION_LABELS[FileOption.BACKUP] not in details(state)
+
+
+def test_file_without_options_says_so(review):
+    """Verify a file that no option can change opens no empty panel."""
+    state = review(NAME, mode=Mode.CLEAN)
+    press_all(state, "c", "o")
+
+    assert NO_OPTIONS_MESSAGE in details(state)
+    # The list still has the keys
+    before = state.decisions
+    state.press("c")
+    assert state.decisions != before
+
+
+def test_escape_drops_every_change_of_the_visit(review, project_roots):
+    """Verify Esc gives back all that the options changed, and nothing from before."""
+    make_taxes_folder(project_roots)
+    state = review(NAME, project_name="work")
+    change_option(state, CASE)
+    rename(state, "my own.pdf")
+    press_all(state, "right", "space")
+    before = state.plan.files, state.decisions, state.choices
+
+    set_text(state, MATCH_WORDS, "taxes")
+    press_all(state, "up", "up", "right")
+    assert state.decisions != before[1]
+    state.press("escape")
+
+    assert (state.plan.files, state.decisions, state.choices) == before
+    state.press("left")
+    assert state.decisions[0].folder == project_roots["work"] / "Budget"
 
 
 def test_chosen_date_brings_the_date_options(review):
@@ -273,7 +324,7 @@ def test_chosen_date_brings_the_date_options(review):
     assert OPTION_LABELS[FileOption.CASE] not in shown
 
 
-@pytest.mark.parametrize("key", ["left", "right", "enter"])
+@pytest.mark.parametrize("key", ["left", "right"])
 def test_every_change_key_opens_a_typed_option(review, key):
     """Verify no key that changes other options does nothing on one that takes text."""
     state = review(NAME, project_name="work")
@@ -303,8 +354,9 @@ def test_failed_download_shows_in_the_panel(review, mocker):
 
 
 @pytest.mark.parametrize("place", [CASE, BACKUP])
-def test_selected_option_is_visible_on_the_smallest_screen(review, place):
+def test_selected_option_is_visible_on_the_smallest_screen(review, project_roots, place):
     """Verify a person always sees the option that the keys change."""
+    add_target(project_roots)
     state = review(NAME, project_name="work")
 
     select_option(state, place)

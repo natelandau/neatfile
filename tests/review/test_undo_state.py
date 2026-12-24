@@ -9,6 +9,7 @@ import pytest
 
 from neatfile.features import JournalEntry, UndoOutcome
 from neatfile.review import ScreenOutcome, UndoState
+from neatfile.review.closing_keys import NOTHING_TO_APPLY_MESSAGE, QUIT_QUESTION
 from neatfile.review.layout import SIDE_BY_SIDE_COLUMNS
 from neatfile.review.undo_details import (
     AFTER_LABEL,
@@ -24,7 +25,6 @@ from neatfile.review.undo_state import (
     KEPT_LABEL,
     LET_GO_HINT,
     LET_GO_LABEL,
-    NOTHING_TO_PUT_BACK_HINT,
     PUT_BACK_HINT,
     REMOVE_HINT,
     RETURN_HINT,
@@ -217,7 +217,7 @@ def test_filter_finds_the_original_and_the_current_name(moved):
     assert not any("a.txt" in line for line in list_pane(state))
     assert state.press("escape") is None
     assert any("a.txt" in line for line in list_pane(state))
-    assert state.press("escape") is ScreenOutcome.CLOSE
+    assert state.press("escape") is None
 
 
 @pytest.mark.parametrize(
@@ -254,7 +254,7 @@ def test_space_lets_go_of_a_file_that_waits_for_a_folder(moved):
     entry.destination.parent.rmdir()
     state = UndoState([entry])
     assert LET_GO_HINT in key_line(state)
-    assert state.press("enter") is None
+    assert state.press("a") is None
 
     state.press("space")
 
@@ -272,7 +272,7 @@ def test_space_lets_go_of_a_file_that_waits_for_a_folder(moved):
     assert state.kept == frozenset()
     assert outcomes(state) == {"a.txt": UndoOutcome.FOLDER_MISSING}
 
-    assert press_all(state, "space", "enter") is ScreenOutcome.APPLY
+    assert press_all(state, "space", "a") is ScreenOutcome.APPLY
 
 
 @pytest.fixture
@@ -308,7 +308,7 @@ def test_details_of_a_waiting_file_say_that_it_was_found(moved):
 
 
 def test_details_say_what_letting_go_ends_for_an_older_run(returned_to_missing_folder):
-    """Verify a person learns before Enter that no older run can put the file back."""
+    """Verify a person learns before applying that no older run can put the file back."""
     older, _ = returned_to_missing_folder
     state = UndoState(returned_to_missing_folder)
     assert without_spaces(str(older.source)) not in without_spaces(details(state))
@@ -332,18 +332,18 @@ def test_long_missing_folder_never_hides_the_advice(moved, width, height):
 
 
 def test_file_that_is_already_back_is_not_a_problem(moved):
-    """Verify a file with its old name is listed apart, and Enter still finishes its entry."""
+    """Verify a file with its old name is listed apart, and applying still finishes its entry."""
     entry = moved("a.txt", "a2.txt")
     entry.destination.rename(entry.source)
     state = UndoState([entry])
 
     assert group_of(state, "a.txt") == ALREADY_BACK_GROUP
     assert without_spaces(str(entry.source)) in without_spaces(details(state))
-    assert state.press("enter") is ScreenOutcome.APPLY
+    assert state.press("a") is ScreenOutcome.APPLY
 
 
 def test_details_name_a_file_that_an_older_run_can_no_longer_put_back(moved):
-    """Verify a person learns this before Enter."""
+    """Verify a person learns this before applying."""
     older = replace(moved("first.txt", "a.txt"), run_id="older")
     entry = replace(moved("b.txt", "a2.txt"), source=older.destination)
     older.destination.unlink()
@@ -365,35 +365,46 @@ def test_details_show_both_full_paths(moved):
     assert without_spaces(str(entry.source)) in after
 
 
-@pytest.mark.parametrize("key", ["enter", "q", "escape", "interrupt"])
-def test_keys_that_close(moved, key):
-    """Verify how each key leaves the screen."""
+@pytest.mark.parametrize("key", ["a", "q", "interrupt", "enter", "escape"])
+def test_keys_that_end_the_undo(moved, key):
+    """Verify how each key leaves the screen, and that Enter and Esc never do."""
     expected = {
-        "enter": ScreenOutcome.APPLY,
+        "a": ScreenOutcome.APPLY,
         "q": ScreenOutcome.CLOSE,
-        "escape": ScreenOutcome.CLOSE,
+        "enter": None,
+        "escape": None,
         "interrupt": ScreenOutcome.INTERRUPT,
     }
     assert UndoState([moved("a.txt", "a2.txt")]).press(key) is expected[key]
 
 
-def test_enter_applies_when_every_file_is_kept(moved):
+def test_quitting_asks_before_it_drops_choices(moved):
+    """Verify one key never loses which files a person kept."""
+    state = UndoState([moved("a.txt", "a2.txt")])
+    state.press("space")
+
+    assert state.press("q") is None
+    assert QUIT_QUESTION in details(state)
+    assert press_all(state, "escape", "q", "y") is ScreenOutcome.CLOSE
+
+
+def test_run_is_applied_when_every_file_is_kept(moved):
     """Verify a person can take a whole run out of the journal without moving a file."""
     state = UndoState([moved("a.txt", "a2.txt")])
     state.press("space")
 
     assert REMOVE_HINT.format(count=1) in key_line(state)
-    assert state.press("enter") is ScreenOutcome.APPLY
+    assert state.press("a") is ScreenOutcome.APPLY
 
 
-def test_enter_does_nothing_when_nothing_would_change(moved):
+def test_nothing_is_applied_when_nothing_would_change(moved):
     """Verify the screen stays open when every file is blocked and stays in the journal."""
     entry = moved("a.txt", "a2.txt")
     entry.source.write_text("newcomer")
     state = UndoState([entry])
 
-    assert state.press("enter") is None
-    assert NOTHING_TO_PUT_BACK_HINT in key_line(state)
+    assert state.press("a") is None
+    assert NOTHING_TO_APPLY_MESSAGE in details(state)
 
 
 @pytest.mark.parametrize("mode_keys", [[], ["space"], ["/", "a"]])
