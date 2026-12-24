@@ -56,7 +56,7 @@ duty sandbox args="process --project=project1 files"
 duty sandbox args="undo"
 ```
 
-`process` and `undo` open a screen that lists each file. No file changes until you press Enter, and `q` closes the screen without changes. The screen needs an interactive terminal.
+`process` and `undo` open a screen that lists each file. No file changes until you press `a`, and `q` closes the screen without changes. The screen needs an interactive terminal.
 
 > **CAUTION:** Do not write `duty sandbox -- clean files`. Duty reads `clean` as the name of its own task, and prints an error.
 
