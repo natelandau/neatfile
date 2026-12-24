@@ -14,19 +14,18 @@ from neatfile.constants import Mode
 from neatfile.models import (
     DateSource,
     Decision,
-    File,
     FilePlan,
     FolderChoice,
     LeftReason,
+    NameWords,
     PlannedDate,
     Project,
     RunPlan,
 )
-from neatfile.models.file import split_extension
-from neatfile.utils.strings import guess_separator
+from neatfile.utils.strings import guess_separator, split_extension
 from neatfile.views.progress import track
 
-from .cleaning import clean_name, find_date_text, parse_date_option
+from .cleaning import clean_name, find_date_text, name_words, parse_date_option
 from .file_dates import fallback_file_date
 from .identify_files import FoundFiles, find_processable_files
 from .sorting import folders_matching_name, match_folders, prepare_model
@@ -115,13 +114,17 @@ class NameRules:
 
 @dataclass(frozen=True)
 class PlannedName:
-    """Hold the name planned for a file and how it came about."""
+    """Hold the name planned for a file and how it came about.
+
+    `words` are the words to match to folders, whatever case and separator `name` has.
+    """
 
     name: str
     separator: str
     date: PlannedDate | None
     date_text: str
     removed_words: tuple[str, ...]
+    words: NameWords
 
 
 def default_name_rules(
@@ -167,6 +170,7 @@ def plan_name(path: Path, *, name: str, config: Config, rules: NameRules) -> Pla
             date=None,
             date_text=date_text,
             removed_words=(),
+            words=name_words(stem, config=config),
         )
     cleaned = clean_name(
         stem=stem,
@@ -186,6 +190,7 @@ def plan_name(path: Path, *, name: str, config: Config, rules: NameRules) -> Pla
         date=cleaned.date,
         date_text=cleaned.date.text if cleaned.date else "",
         removed_words=cleaned.removed_words,
+        words=cleaned.words,
     )
 
 
@@ -219,19 +224,17 @@ def plan_file(
         config=config,
         rules=default_name_rules(mode=mode, options=options, override_date=override_date),
     )
-    file = File(path)
-    file.new_stem, file.new_suffix = split_extension(planned.name)
 
     folders: tuple[FolderChoice, ...] = ()
     tied_count = 0
     if mode.sorts and project is not None:
-        matches = match_folders(file=file, project=project, user_terms=config.user_terms)
+        matches = match_folders(planned.words, project=project, user_terms=config.user_terms)
         folders, tied_count = _find_tied_folders(matches, current_folder=source.parent)
         if tied_count and config.user_terms:
             folders = _put_folders_of_terms_first(
                 folders,
                 tied_count=tied_count,
-                name_paths=folders_matching_name(file, project=project),
+                name_paths=folders_matching_name(planned.words, project=project),
             )
     needs_folder = mode.sorts and not folders
 

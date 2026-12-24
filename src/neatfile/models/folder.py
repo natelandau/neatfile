@@ -8,12 +8,7 @@ from nclutils import pp
 
 from neatfile.constants import MATCHING_STOPWORDS, NEATFILE_IGNORE_NAME, NEATFILE_NAME, FolderType
 from neatfile.utils.paths import path_exists
-from neatfile.utils.strings import (
-    remove_inner_apostrophes,
-    strip_special_chars,
-    strip_stopwords,
-    tokenize_string,
-)
+from neatfile.utils.strings import split_into_words, strip_stopwords
 from neatfile.utils.text import display_text
 
 
@@ -145,8 +140,7 @@ class Folder:
         Returns:
             set[str]: Normalized set of search terms with special characters removed and converted to lowercase
         """
-        terms = tokenize_string(remove_inner_apostrophes(self.name))
-        terms = strip_special_chars(terms)
+        terms = split_into_words(self.name)
 
         if self.strip_stopwords:
             filtered_tokens = strip_stopwords(terms, stopwords=MATCHING_STOPWORDS)

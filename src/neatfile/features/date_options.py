@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from datefind import FoundDate
 
 from neatfile.models import DateSource, NoDate
-from neatfile.models.file import split_extension
+from neatfile.utils.strings import split_extension
 
 from .cleaning import name_date_readings
 from .file_dates import read_file_dates

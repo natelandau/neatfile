@@ -1,14 +1,21 @@
 """String utilities."""
 
+import functools
 import re
 import unicodedata
 from itertools import accumulate, takewhile
+from pathlib import Path
 
 from neatfile.constants import (
+    COMPOUND_EXTENSIONS,
     SEPARATOR_CHARACTERS,
     Separator,
     TransformCase,
 )
+
+# Text after the last dot counts as an extension only when it is one alphanumeric word, so a name
+# like "Report v1.2 final" keeps "2 final" in its stem
+_EXTENSION_PATTERN = re.compile(r"\.[A-Za-z0-9]+")
 
 
 def comparable_text(text: str) -> str:
@@ -130,6 +137,18 @@ def strip_special_chars(tokens: list[str]) -> list[str]:
         list[str]: The stripped, non-empty tokens.
     """
     return [cleaned for token in tokens if (cleaned := re.sub(r"[\W_]", "", token))]
+
+
+def split_into_words(text: str) -> list[str]:
+    """Split a name into its words, so filenames and folder names are always compared alike.
+
+    Args:
+        text (str): The name to split.
+
+    Returns:
+        list[str]: The words, without separators, other special characters, or inner apostrophes.
+    """
+    return strip_special_chars(tokenize_string(remove_inner_apostrophes(text)))
 
 
 def split_stopwords(
@@ -301,3 +320,25 @@ def truncate_to_bytes(text: str, *, max_bytes: int) -> str:
     if word_end is not None:
         truncated = text[:word_end]
     return truncated.rstrip("".join(SEPARATOR_CHARACTERS))
+
+
+@functools.lru_cache(maxsize=4096)
+def split_extension(name: str) -> tuple[str, str]:
+    """Split a filename into stem and extension, keeping compound extensions whole.
+
+    Args:
+        name (str): The filename to split.
+
+    Returns:
+        tuple[str, str]: The stem and the extension, where the extension keeps its original case.
+    """
+    lowered = name.lower()
+    for ext in COMPOUND_EXTENSIONS:
+        # Require a non-empty stem so a name like ".tar.gz" is a dotfile, not a bare extension
+        if lowered.endswith(ext) and len(name) > len(ext):
+            return name[: -len(ext)], name[-len(ext) :]
+
+    path = Path(name)
+    if _EXTENSION_PATTERN.fullmatch(path.suffix):
+        return path.stem, path.suffix
+    return name, ""

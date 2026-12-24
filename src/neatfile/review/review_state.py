@@ -20,9 +20,9 @@ from neatfile.models import (
     ResolvedFile,
     RunPlan,
 )
-from neatfile.models.file import split_extension
 from neatfile.projects import UnusableSettingsError
 from neatfile.utils.paths import path_exists
+from neatfile.utils.strings import split_extension
 
 from .closing_keys import ANSWER_KEYS, ClosingKeys
 from .date_picker import DatePicker

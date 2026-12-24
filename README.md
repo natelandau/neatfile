@@ -526,6 +526,8 @@ user_terms = []
 neatfile compares each filename with the folders of the project:
 
 -   It compares the words in the filename with the words in each folder name, down to the configured depth.
+-   If capitals join the words of a filename, it also compares each part. For example, `quarterlyBudgetReport` can match a "Budget" folder.
+-   If a folder name joins words, it compares the joined word. For example, both `tax returns` and `TaxReturns` match a "TaxReturns" folder better than a "Tax" folder.
 -   It uses exact matches and vector similarity. For example, a file with "budget" in its name can match a "Finance" folder.
 -   It skips a folder that contains a `.neatfileignore` file, but still compares the folders below it.
 -   A link to a folder can receive files, but neatfile does not compare the folders inside it.
