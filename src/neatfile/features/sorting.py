@@ -11,10 +11,7 @@ from nclutils import pp
 from neatfile.constants import MATCHING_STOPWORDS
 from neatfile.models import Folder, MatchResult, NameWords, Project
 from neatfile.models.plan import FolderChoice
-from neatfile.utils.strings import (
-    strip_special_chars,
-    strip_stopwords,
-)
+from neatfile.utils.strings import split_camel_case, strip_special_chars, strip_stopwords
 from neatfile.utils.text import display_text
 
 if TYPE_CHECKING:
@@ -286,15 +283,85 @@ def _match_by_jd_number(terms: tuple[str, ...], project: Project) -> Folder | No
     return None
 
 
-def _token_lists_to_match(words: NameWords, *, user_terms: tuple[str, ...]) -> list[list[str]]:
+@cache
+def _folder_lemmas(folders: tuple[Folder, ...]) -> frozenset[str]:
+    """Return the lemma of every folder term, to find the filename words that name a folder."""
+    return frozenset(
+        term.lemma
+        for folder in folders
+        for term in _process_tokens_with_digits(tuple(sorted(folder.terms)))
+    )
+
+
+def _join_folder_names(tokens: list[str], *, folder_lemmas: frozenset[str]) -> list[str]:
+    """Join neighboring words that a folder writes as one, so `tax returns` finds `TaxReturns`.
+
+    Prefer the longest run of words. Leave digits apart, because the parts of a date would join
+    into another number.
+    """
+    from neatfile.utils import nlp  # noqa: PLC0415
+
+    # A word can be longer than its lemma by an ending such as "ing"
+    max_length = max(map(len, folder_lemmas), default=0) + 3
+    joined: list[str] = []
+    start = 0
+    while start < len(tokens):
+        name = tokens[start]
+        end = start + 1
+        candidate = name
+        for position in range(start + 1, len(tokens)):
+            candidate += tokens[position]
+            if len(candidate) > max_length:
+                break
+            if not candidate.isdigit() and nlp.lemmatize(candidate) in folder_lemmas:
+                name = candidate
+                end = position + 1
+        joined.append(name)
+        start = end
+    return joined
+
+
+def _keep_folder_names_whole(
+    split: list[str], *, whole: list[str], folder_lemmas: frozenset[str]
+) -> list[str]:
+    """Return the split words, but with each joined word that a folder is named for left whole.
+
+    The parts of such a word would match other folders as well as the word matches its own, so
+    `MyTaxes` would tie between the folders `MyTaxes` and `Taxes`.
+    """
+    kept: list[str] = [*split]
+    for word in whole:
+        if word in split:
+            continue
+        lemmas = {term.lemma for term in _process_tokens_with_digits((word,))}
+        if lemmas.isdisjoint(folder_lemmas):
+            continue
+        for part in split_camel_case(string_list=[word]):
+            # Cleaning leaves out the parts that are filler words
+            if part in kept:
+                kept.remove(part)
+        kept.append(word)
+    return kept
+
+
+def _token_lists_to_match(
+    words: NameWords, *, folders: tuple[Folder, ...], user_terms: tuple[str, ...]
+) -> list[list[str]]:
     """Return the ways to read a name, each with the extra terms, that say what a file is about.
 
     Joined words are read whole as well as split, because a name such as `YouTube` loses its meaning
-    in parts.
+    in parts. Words that a folder writes as one are joined in both readings.
     """
+    folder_lemmas = _folder_lemmas(folders)
+    whole = _join_folder_names([*words.whole], folder_lemmas=folder_lemmas)
+    split = _keep_folder_names_whole(
+        _join_folder_names([*words.split], folder_lemmas=folder_lemmas),
+        whole=whole,
+        folder_lemmas=folder_lemmas,
+    )
     terms = strip_stopwords(strip_special_chars([*user_terms]), stopwords=MATCHING_STOPWORDS)
-    whole = strip_stopwords([*words.whole], stopwords=MATCHING_STOPWORDS)
-    split = strip_stopwords([*words.split], stopwords=MATCHING_STOPWORDS)
+    whole = strip_stopwords(whole, stopwords=MATCHING_STOPWORDS)
+    split = strip_stopwords(split, stopwords=MATCHING_STOPWORDS)
     token_lists = [[*whole, *terms]]
     # Without words of its own, the split reading would score the extra terms alone as a perfect match
     if split and split != whole:
@@ -322,7 +389,9 @@ def _rank_folders(
         return [MatchResult(jd_match, 1.0, {jd_match.number or ""})]
 
     best: dict[Path, MatchResult] = {}
-    for tokens in _token_lists_to_match(words, user_terms=user_terms):
+    for tokens in _token_lists_to_match(
+        words, folders=project.matchable_folders, user_terms=user_terms
+    ):
         pp.trace(display_text(f"SORT: tokens to match: {tokens}"))
         for match in _find_matching_folders(
             filename_tokens=tokens, folders=project.matchable_folders
@@ -406,7 +475,7 @@ def folders_matching_name(words: NameWords, *, project: Project) -> frozenset[Pa
         frozenset[Path]: The resolved paths of the matching folders.
     """
     matching: set[Path] = set()
-    for tokens in _token_lists_to_match(words, user_terms=()):
+    for tokens in _token_lists_to_match(words, folders=project.matchable_folders, user_terms=()):
         scored = _score_folders(tokens, project.matchable_folders, threshold=MATCH_THRESHOLD)
         if scored is not None:
             matching.update(

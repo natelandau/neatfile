@@ -530,3 +530,36 @@ def test_folder_of_a_term_comes_first_for_a_joined_name(default_config, tmp_path
 
     assert plan.tied_count == 2
     assert [folder.path.name for folder in plan.folders] == ["Recipes", "Invoices"]
+
+
+@pytest.mark.parametrize(
+    ("name", "mode", "settings", "folders"),
+    [
+        pytest.param(
+            "QuickBooks export march.csv", Mode.SORT, {}, ("QuickBooks", "Books"), id="joined-name"
+        ),
+        pytest.param("MyTaxes.pdf", Mode.PROCESS, {}, ("MyTaxes", "Taxes"), id="filler-part"),
+        pytest.param("tax returns.pdf", Mode.SORT, {}, ("TaxReturns", "Tax"), id="separate-words"),
+        pytest.param(
+            "tax returns.pdf",
+            Mode.PROCESS,
+            {"transform_case": TransformCase.CAMELCASE},
+            ("TaxReturns", "Tax"),
+            id="camelcase-setting",
+        ),
+    ],
+)
+def test_folder_in_one_word_wins_over_its_parts(
+    name, mode, settings, folders, default_config, tmp_path
+):
+    """Verify a folder named for joined words gets the file, not a folder named for one of them."""
+    plan = _plan_into(
+        name,
+        folders=folders,
+        mode=mode,
+        config=replace(default_config, **settings),
+        tmp_path=tmp_path,
+    )
+
+    assert plan.tied_count == 0
+    assert plan.folders[0].path.name == folders[0]
