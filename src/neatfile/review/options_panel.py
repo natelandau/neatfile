@@ -15,6 +15,8 @@ from neatfile.models import ChangedSettings
 from neatfile.utils.text import display_text
 from neatfile.views.settings import name_source
 from neatfile.views.text import (
+    ACTIVE_STYLE,
+    CHANGE_STYLE,
     Symbols,
     pad_cells,
     problem_text,
@@ -291,13 +293,21 @@ class OptionsPanel:
                 yield line
                 continue
             value = shorten_middle(values[option], value_width, ellipsis=symbols.ellipsis)
-            line.append(pad_cells(value, value_width), style="bold" if is_selected else "")
+            shown_value = Text(pad_cells(value, value_width), style="bold" if is_selected else "")
+            if is_selected and option in _VALUES:
+                shown_value.highlight_words(
+                    [symbols.previous_value, symbols.next_value], style=ACTIVE_STYLE
+                )
+            line.append_text(shown_value)
             remark, width = remarks[option], room - value_width - len(_GAP)
             if is_selected and self.takes_text:
                 with_hint = f"{remark}, {EDIT_HINT}"
                 remark = with_hint if cell_len(with_hint) <= width else EDIT_HINT
             remark = shorten_middle(remark, width, ellipsis=symbols.ellipsis)
-            line.append(f"{_GAP}{remark}", style="dim")
+            shown_remark = Text(f"{_GAP}{remark}", style="dim")
+            if settings.sources[option] is None:
+                shown_remark.highlight_words([CHANGED_SOURCE], style=f"not dim {CHANGE_STYLE}")
+            line.append_text(shown_remark)
             yield line
 
     def _field(self, typed: TextInput, *, width: int, symbols: Symbols) -> Text:

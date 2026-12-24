@@ -12,7 +12,10 @@ from rich.text import Text
 
 from neatfile.utils.text import display_text
 from neatfile.views.text import (
+    ACTIVE_STYLE,
     ASCII_SYMBOLS,
+    ATTENTION_STYLE,
+    CHANGE_STYLE,
     UNICODE_SYMBOLS,
     Symbols,
     name_with_date,
@@ -127,6 +130,8 @@ class _TwoPanes:
     height: int
     columns: ListColumns | None
     details_title: str
+    is_details_active: bool
+    attention_group: str | None
 
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
         """Yield the panes, then the key line."""
@@ -212,6 +217,7 @@ class _TwoPanes:
                 selected=self.files.selected,
                 shows_notes=shows_notes,
                 widths=widths,
+                attention_group=self.attention_group,
                 symbols=symbols,
             )
             for entry in self.files.visible(line_count)
@@ -225,6 +231,7 @@ class _TwoPanes:
             options=options,
             title=self._printable(self.title, console=console),
             subtitle=f"{place} of {count}",
+            is_active=not self.is_details_active,
             content=content,
             width=width,
             height=height,
@@ -255,6 +262,7 @@ class _TwoPanes:
             options=options,
             title=self.details_title,
             subtitle=symbols_for(console).ellipsis if is_cut else None,
+            is_active=self.is_details_active,
             content=content,
             width=width,
             height=height,
@@ -268,7 +276,7 @@ class _TwoPanes:
             keys, self.width - len(indent), ellipsis=symbols_for(console).ellipsis
         )
         text = Text(hints)
-        text.highlight_regex(_HINT_KEY, "bold")
+        text.highlight_regex(_HINT_KEY, f"bold {ACTIVE_STYLE}")
         return [Segment(indent), *text.render(console)]
 
     @staticmethod
@@ -312,6 +320,14 @@ def _shown_name(entry: ListRow, name: str, *, width: int, symbols: Symbols) -> T
     )
 
 
+def _changed_name(entry: ListRow, name: str, *, width: int, symbols: Symbols) -> Text:
+    """Return a filename that fits, marked as one the file does not have yet."""
+    shown = _shown_name(entry, name, width=width, symbols=symbols)
+    # Below the color of the date, which must stay visible
+    shown.stylize_before(CHANGE_STYLE)
+    return shown
+
+
 def _name_and_note(entry: ListRow, *, width: int, shows_notes: bool, symbols: Symbols) -> Text:
     """Return the name of a file with its note or status beside it."""
     note = display_text(entry.status or (entry.note if shows_notes else ""))
@@ -319,8 +335,10 @@ def _name_and_note(entry: ListRow, *, width: int, shows_notes: bool, symbols: Sy
     # A row without a note gives its whole line to the name
     name_width = width - note_width - _COLUMN_GAP if note else width
 
-    line = _shown_name(entry, entry.name, width=name_width, symbols=symbols)
-    if not entry.included:
+    if entry.included:
+        line = _changed_name(entry, entry.name, width=name_width, symbols=symbols)
+    else:
+        line = _shown_name(entry, entry.name, width=name_width, symbols=symbols)
         line.stylize("dim")
     if note:
         line.append(" " * (name_width - line.cell_len + _COLUMN_GAP))
@@ -348,8 +366,8 @@ def _column_titles(columns: ListColumns, *, widths: _ColumnWidths, symbols: Symb
         (NEW_NAME_TITLE, widths.new_name),
         (columns.place_title, widths.place),
     )
-    line = Text(" " * _ROW_MARKS_WIDTH, style="bold")
-    return line.append_text(
+    line = Text(" " * _ROW_MARKS_WIDTH)
+    line.append_text(
         _in_columns(
             [
                 (Text(shorten_middle(title, width, ellipsis=symbols.ellipsis)), width)
@@ -357,6 +375,8 @@ def _column_titles(columns: ListColumns, *, widths: _ColumnWidths, symbols: Symb
             ]
         )
     )
+    line.stylize("bold")
+    return line
 
 
 def _cells(entry: ListRow, *, widths: _ColumnWidths, symbols: Symbols) -> Text:
@@ -370,7 +390,7 @@ def _cells(entry: ListRow, *, widths: _ColumnWidths, symbols: Symbols) -> Text:
     # The name the file will have stands out, and the other one is dim
     if entry.is_renamed:
         name = _dim_text(entry.name, width=widths.name, symbols=symbols)
-        new_name = _shown_name(entry, entry.new_name, width=widths.new_name, symbols=symbols)
+        new_name = _changed_name(entry, entry.new_name, width=widths.new_name, symbols=symbols)
     else:
         name = _shown_name(entry, entry.name, width=widths.name, symbols=symbols)
         new_name = _dim_text(entry.new_name, width=widths.new_name, symbols=symbols)
@@ -389,18 +409,24 @@ def _entry_text(
     selected: int | None,
     shows_notes: bool,
     widths: _ColumnWidths | None,
+    attention_group: str | None,
     symbols: Symbols,
 ) -> Text:
     """Build one line of the list, `width` cells wide."""
     if isinstance(entry, str):
         heading = shorten_middle(display_text(entry), width - 2, ellipsis=symbols.ellipsis)
-        return Text(f" {heading}", style="bold")
+        # The number of files follows the name of the group
+        needs_attention = entry.rpartition(" ")[0] == attention_group
+        # `Text.render` leaves out the style of a whole text, so this is the style of a part
+        return Text.assemble(
+            (f" {heading}", f"bold {ATTENTION_STYLE}" if needs_attention else "bold")
+        )
 
     is_selected = entry.index == selected
     line = Text.assemble(
         f" {symbols.selected if is_selected else ' '} ",
-        (symbols.included, "green") if entry.included else (symbols.excluded, "dim"),
-        (symbols.attention, "bold yellow") if entry.needs_attention else " ",
+        (symbols.included, CHANGE_STYLE) if entry.included else (symbols.excluded, "dim"),
+        (symbols.attention, f"bold {ATTENTION_STYLE}") if entry.needs_attention else " ",
         " ",
     )
     if widths is None:
@@ -423,6 +449,7 @@ def _pane(
     options: ConsoleOptions,
     title: str,
     subtitle: str | None,
+    is_active: bool,
     content: list[_Line],
     width: int,
     height: int,
@@ -437,6 +464,7 @@ def _pane(
         title_align="left",
         subtitle=None if subtitle is None else Text(subtitle),
         subtitle_align="right",
+        border_style=ACTIVE_STYLE if is_active else "dim",
         width=width,
         height=height,
         padding=0,
@@ -475,6 +503,8 @@ def two_panes(
     height: int,
     columns: ListColumns | None = None,
     details_title: str = DETAILS_TITLE,
+    is_details_active: bool = False,
+    attention_group: str | None = None,
 ) -> RenderableType:
     """Show a list of files with the details of the selected one, side by side when there is room.
 
@@ -491,6 +521,8 @@ def two_panes(
         columns (ListColumns | None): How to show both names of each file, or None for a list with
             one name on each row.
         details_title (str): What the details are about.
+        is_details_active (bool): Whether the keys work in the details now, and not in the list.
+        attention_group (str | None): The group whose heading stands out, or None for no group.
 
     Returns:
         RenderableType: A drawing of at most `width` by `height`, with the keys on its last line.
@@ -504,4 +536,6 @@ def two_panes(
         height=height,
         columns=columns,
         details_title=details_title,
+        is_details_active=is_details_active,
+        attention_group=attention_group,
     )

@@ -66,6 +66,7 @@ from .review_labels import (
     NO_FOLDER_GROUP,
     READY_GROUP,
     RENAME_KEYS,
+    WORTH_A_LOOK_GROUP,
     ReviewLabels,
     is_untouched,
     list_keys,
@@ -232,6 +233,8 @@ class ReviewState:
             height=height,
             columns=SORT_COLUMNS if self._sorts else CLEAN_COLUMNS,
             details_title=OPTIONS_TITLE if isinstance(self._mode, OptionsPanel) else DETAILS_TITLE,
+            is_details_active=self._mode is not None,
+            attention_group=WORTH_A_LOOK_GROUP,
         )
 
     # Keys

@@ -162,6 +162,7 @@ class UndoState:
             keys=self._key_line(),
             width=width,
             height=height,
+            is_details_active=self._is_filtering,
         )
 
     # Changes

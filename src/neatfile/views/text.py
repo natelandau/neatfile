@@ -20,6 +20,12 @@ UNDER_A_MINUTE_AGO = "less than a minute ago"
 # A log is read in an editor or a pager, so it may be wider than a terminal
 MIN_LOG_WIDTH = 80
 
+# Each color of a screen has one meaning, so a person learns where to look. The date in a name is
+# also cyan, because a wrong one is easy to miss.
+ACTIVE_STYLE = "cyan"
+CHANGE_STYLE = "green"
+ATTENTION_STYLE = "yellow"
+
 
 def output_width(console: Console) -> int:
     """Say how many columns a report may use, so a log never has a name cut short.

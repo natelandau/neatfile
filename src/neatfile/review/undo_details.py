@@ -8,7 +8,7 @@ from rich.text import Text
 
 from neatfile.features import UndoOutcome, UndoResult
 from neatfile.utils.text import display_text
-from neatfile.views.text import shorten_middle, symbols_for
+from neatfile.views.text import ATTENTION_STYLE, CHANGE_STYLE, shorten_middle, symbols_for
 
 from .file_details import SizedDetails, longest_fit
 
@@ -73,8 +73,8 @@ class UndoDetails(SizedDetails):
                 yield Segment.line()
             yield SegmentLines(messages, new_lines=True)
 
-    def _path_rows(self) -> tuple[tuple[str, str], ...]:
-        """Return the path the file has and the path it gets, each with its label."""
+    def _path_rows(self) -> tuple[tuple[str, str, str], ...]:
+        """Return the path the file has and the path it gets, each with its label and style."""
         entry, outcome = self.result.entry, self.result.outcome
         missing_folder = self.result.missing_folder
         now = entry.source if outcome is UndoOutcome.ALREADY_BACK else entry.destination
@@ -91,7 +91,8 @@ class UndoDetails(SizedDetails):
                 after = NOTHING_MOVES_MESSAGE
             case _:
                 after = STAYS_MESSAGE
-        return ((NOW_LABEL, display_text(str(now))), (AFTER_LABEL, after))
+        after_style = CHANGE_STYLE if outcome is UndoOutcome.RESTORED else ""
+        return ((NOW_LABEL, display_text(str(now)), ""), (AFTER_LABEL, after, after_style))
 
     def _compact_paths(self, *, console: Console, options: ConsoleOptions) -> list[_Line]:
         """Return one line for each path, beside its label."""
@@ -99,9 +100,9 @@ class UndoDetails(SizedDetails):
         label_width = max(len(NOW_LABEL), len(AFTER_LABEL)) + 2
         value_width = max(options.max_width - label_width, 1)
         lines: list[_Line] = []
-        for label, value in self._path_rows():
+        for label, value, style in self._path_rows():
             shown = shorten_middle(value, value_width, ellipsis=ellipsis)
-            text = Text.assemble((f"{label:<{label_width}}", "dim"), shown)
+            text = Text.assemble((f"{label:<{label_width}}", "dim"), (shown, style))
             lines.extend(console.render_lines(text, options))
         return lines
 
@@ -113,8 +114,10 @@ class UndoDetails(SizedDetails):
 
         def draw(length: int) -> list[_Line]:
             lines: list[_Line] = []
-            for label, value in rows:
-                shown = Text(shorten_middle(value, length, ellipsis=ellipsis), overflow="fold")
+            for label, value, style in rows:
+                shown = Text(
+                    shorten_middle(value, length, ellipsis=ellipsis), style=style, overflow="fold"
+                )
                 lines.extend(console.render_lines(Text(label, style="dim"), options))
                 lines.extend(
                     [_INDENT, *line]
@@ -124,7 +127,7 @@ class UndoDetails(SizedDetails):
 
         return longest_fit(
             draw,
-            longest=max(Text(value).cell_len for _, value in rows),
+            longest=max(Text(value).cell_len for _, value, _ in rows),
             line_width=width,
             room=room,
         )
@@ -168,5 +171,7 @@ class UndoDetails(SizedDetails):
         if not messages:
             return []
         is_problem = outcome.is_failure or self.result.ended_undo_of
-        text = Text("\n".join(messages), style="yellow" if is_problem else "", overflow="fold")
+        text = Text(
+            "\n".join(messages), style=ATTENTION_STYLE if is_problem else "", overflow="fold"
+        )
         return console.render_lines(text, options)
