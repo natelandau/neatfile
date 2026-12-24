@@ -3,12 +3,20 @@
 import pytest
 
 from neatfile.constants import Mode
-from neatfile.review.options_panel import NO_OPTIONS_MESSAGE, OPTION_LABELS, FileOption
+from neatfile.review.options_panel import (
+    NO_MATCH_WARNING,
+    NO_OPTIONS_MESSAGE,
+    OPTION_LABELS,
+    OVERWRITE_LABEL,
+    FileOption,
+)
 from neatfile.utils.model_download import ModelDownloadError
+from neatfile.views.terminal import MIN_SCREEN_COLUMNS, MIN_SCREEN_ROWS
 from neatfile.views.text import UNICODE_SYMBOLS
 from tests.review.conftest import (
     choose_project,
     details,
+    draw,
     erase_all,
     press_all,
     rename,
@@ -155,6 +163,17 @@ def test_match_words_change_the_folders(review, project_roots):
     assert state.decisions[0].folder == taxes
 
 
+@pytest.mark.parametrize("words", ["xqzzy", "xqzzy wvvkp jjqqz"])
+def test_words_that_match_nothing_say_so(review, words):
+    """Verify a person learns that the words found no folder, also when long words leave less room."""
+    state = review(UNMATCHED, project_name="work")
+
+    set_text(state, MATCH_WORDS, words)
+
+    assert not state.plan.files[0].folders
+    assert NO_MATCH_WARNING in "\n".join(draw(state, width=80, height=24))
+
+
 def test_chosen_folder_stays_when_the_words_change(review, project_roots, inbox):
     """Verify a folder a person chose stays the selected choice, also when it matches no more."""
     taxes = make_taxes_folder(project_roots)
@@ -279,6 +298,18 @@ def test_target_option_shows_only_for_a_file_that_would_be_replaced(review, proj
     press_all(state, "down", "right")
 
     assert OPTION_LABELS[FileOption.BACKUP] not in details(state)
+
+
+def test_target_choice_shows_whole_on_the_narrowest_screen(review, project_roots):
+    """Verify a person can always read whether the replaced file is kept."""
+    add_target(project_roots)
+    state = review(NAME, project_name="work")
+    select_option(state, BACKUP)
+
+    state.press("right")
+
+    drawn = draw(state, width=MIN_SCREEN_COLUMNS, height=MIN_SCREEN_ROWS)
+    assert OVERWRITE_LABEL in "\n".join(drawn)
 
 
 def test_file_without_options_says_so(review):

@@ -39,6 +39,7 @@ COMMAND_SOURCE = "from the command"
 NAMED_SOURCE = "from {name}"
 SETTINGS_SOURCE = "from your settings"
 EDIT_HINT = "Right to edit"
+NO_MATCH_WARNING = "no folder matches"
 
 _LABEL_WIDTH = 16
 _NARROWEST_VALUE = 12
@@ -142,6 +143,18 @@ class FileSettings:
             return SETTINGS_SOURCE
         return NAMED_SOURCE.format(name=name_source(source))
 
+    def matches_nothing(self, option: FileOption) -> bool:
+        """Report whether an option holds changed words that match no folder.
+
+        Args:
+            option (FileOption): The option.
+
+        Returns:
+            bool: True only for match words that a person changed.
+        """
+        has_changed_words = option is FileOption.MATCH_WORDS and self.sources[option] is None
+        return has_changed_words and not self.has_match
+
     def remark(self, option: FileOption) -> str:
         """Say where the value of an option comes from, and if changed words match nothing.
 
@@ -152,10 +165,7 @@ class FileSettings:
             str: The text, safe to print.
         """
         source = self.source(option)
-        has_changed_words = option is FileOption.MATCH_WORDS and self.sources[option] is None
-        return (
-            f"{source}, no folder matches" if has_changed_words and not self.has_match else source
-        )
+        return f"{source}, {NO_MATCH_WARNING}" if self.matches_nothing(option) else source
 
 
 class OptionsPanel:
@@ -280,8 +290,11 @@ class OptionsPanel:
         values = {option: self._value(option, settings, symbols=symbols) for option in shown}
         remarks = {option: settings.remark(option) for option in shown}
         room = options.max_width - len(symbols.selected) - 1 - _LABEL_WIDTH
+        # A fixed value cut in the middle can read as its opposite, so it always shows whole
+        fixed_widths = [cell_len(values[option]) for option in shown if option in _VALUES]
+        narrowest = max([_NARROWEST_VALUE, *fixed_widths])
         # A long date format or many words give way to what the line says about them
-        widest = max(room - len(_GAP) - max(map(cell_len, remarks.values())), _NARROWEST_VALUE)
+        widest = max(room - len(_GAP) - max(map(cell_len, remarks.values())), narrowest)
         value_width = min(max(map(cell_len, values.values())), widest)
         for option in shown[self._top : self._top + height]:
             is_selected = option is self._selected
@@ -302,7 +315,11 @@ class OptionsPanel:
             remark, width = remarks[option], room - value_width - len(_GAP)
             if is_selected and self.takes_text:
                 with_hint = f"{remark}, {EDIT_HINT}"
-                remark = with_hint if cell_len(with_hint) <= width else EDIT_HINT
+                if cell_len(with_hint) <= width:
+                    remark = with_hint
+                elif not settings.matches_nothing(option):
+                    # The last line of the screen names the key too, but nothing repeats a warning
+                    remark = EDIT_HINT
             remark = shorten_middle(remark, width, ellipsis=symbols.ellipsis)
             shown_remark = Text(f"{_GAP}{remark}", style="dim")
             if settings.sources[option] is None:
