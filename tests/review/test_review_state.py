@@ -47,7 +47,7 @@ from neatfile.review.review_labels import (
     SKIPPED_LABEL,
 )
 from neatfile.review.search_list import MAX_SHOWN_ENTRIES
-from neatfile.views.results import LEFT_REASON_MESSAGES, NUMBERED_MESSAGE
+from neatfile.views.results import NUMBERED_MESSAGE
 from neatfile.views.text import UNICODE_SYMBOLS
 from tests.review.conftest import (
     details,
@@ -177,7 +177,7 @@ def test_files_are_grouped_in_order(review, plan_file, inbox):
         name: group_of(state, name)
         for name in ["tied_1", "dated", "same_2", "ready_1", "same.txt", "none", "gone"]
     } == {
-        "tied_1": WORTH_A_LOOK_GROUP,
+        "tied_1": READY_GROUP,
         "dated": WORTH_A_LOOK_GROUP,
         "same_2": WORTH_A_LOOK_GROUP,
         "ready_1": READY_GROUP,
@@ -185,7 +185,7 @@ def test_files_are_grouped_in_order(review, plan_file, inbox):
         "none": NO_FOLDER_GROUP,
         "gone": NOT_FOUND_GROUP,
     }
-    assert "tied_1.txt" in selected_line(state)
+    assert "dated.txt" in selected_line(state)
 
 
 def test_unmatched_file_is_listed_as_staying_whatever_else_is_uncertain(review, plan_file):
@@ -950,13 +950,20 @@ def test_many_folders_keep_the_choice_and_the_reason_visible(review, plan_file, 
     names = [f"Match {number:02}" for number in range(40)]
     for name in names:
         (project.path / name).mkdir()
-    state = review(plan_file("a b.txt", "a_b.txt", *names, tied=3))
+    state = review(
+        plan_file(
+            "a 2 1 24.txt",
+            "a_2024-02-01.txt",
+            *names,
+            planned_date=planned_date(other_reading=date.max),
+        )
+    )
     press_all(state, *["right"] * 25)
 
     drawn = "\n".join(draw(state, width=86, height=24))
 
     assert f"{UNICODE_SYMBOLS.selected} Match 25" in drawn
-    assert LEFT_REASON_MESSAGES[LeftReason.FOLDERS_TIED].format(count=3) in drawn
+    assert f"{UNICODE_SYMBOLS.open_quote}{planned_date().matched_text}" in drawn
 
 
 @pytest.mark.parametrize(
@@ -971,8 +978,8 @@ def test_long_names_never_hide_the_folder_or_the_reason(
     review, plan_file, project, mode_keys, folder, folder_count, width, height
 ):
     """Verify the destination and a reason stay visible beside a name near the length limit."""
-    # Given: A file with a long name whose folders tie and whose new name is taken
-    new_name = "word_" * 48 + "end.pdf"
+    # Given: A file with a long name, a date with two readings, and a new name that is taken
+    new_name = "word_" * 46 + "2024-02-01end.pdf"
     (project.path / folder).mkdir(parents=True, exist_ok=True)
     (project.path / folder / new_name).touch()
     state = review(
@@ -981,7 +988,6 @@ def test_long_names_never_hide_the_folder_or_the_reason(
             new_name,
             folder,
             *(f"Other {number}" for number in range(folder_count)),
-            tied=2,
             planned_date=planned_date(other_reading=date.max),
         )
     )
@@ -995,7 +1001,7 @@ def test_long_names_never_hide_the_folder_or_the_reason(
     assert "word word" in shown
     assert "word_word" in shown
     assert f"{UNICODE_SYMBOLS.selected} {folder[:7]}" in shown
-    assert LEFT_REASON_MESSAGES[LeftReason.FOLDERS_TIED].format(count=2) in shown
+    assert planned_date().matched_text in shown
 
 
 def test_only_reason_with_a_long_name_stays_visible(review, plan_file):

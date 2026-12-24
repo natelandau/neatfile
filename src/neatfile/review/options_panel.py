@@ -82,13 +82,13 @@ class FileSettings:
         changed (ChangedSettings): The settings a person changed.
         sources (Mapping[FileOption, SettingSource | None]): Where the value of each option comes
             from, or None for a changed one. It has only the options that can change the file.
-        match_count (int): How many folders match the file.
+        has_match (bool): Whether a folder matches the file.
     """
 
     config: Config
     changed: ChangedSettings
     sources: Mapping[FileOption, SettingSource | None]
-    match_count: int
+    has_match: bool
 
     def value(self, option: FileOption) -> object:
         """Return the value of an option.
@@ -141,7 +141,7 @@ class FileSettings:
         return NAMED_SOURCE.format(name=name_source(source))
 
     def remark(self, option: FileOption) -> str:
-        """Say where the value of an option comes from, and what changed words led to.
+        """Say where the value of an option comes from, and if changed words match nothing.
 
         Args:
             option (FileOption): The option.
@@ -150,15 +150,10 @@ class FileSettings:
             str: The text, safe to print.
         """
         source = self.source(option)
-        if option is not FileOption.MATCH_WORDS or self.sources[option] is not None:
-            return source
-        match self.match_count:
-            case 0:
-                return f"{source}, no folder matches"
-            case 1:
-                return f"{source}, 1 folder matches"
-            case count:
-                return f"{source}, {count} folders match"
+        has_changed_words = option is FileOption.MATCH_WORDS and self.sources[option] is None
+        return (
+            f"{source}, no folder matches" if has_changed_words and not self.has_match else source
+        )
 
 
 class OptionsPanel:

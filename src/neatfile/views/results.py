@@ -121,6 +121,8 @@ def _date_reading_line(planned: PlannedDate, other: date, *, symbols: Symbols) -
 def reason_lines(file: ResolvedFile, *, symbols: Symbols = UNICODE_SYMBOLS) -> tuple[str, ...]:
     """List the reasons to look closer at a planned change before it is applied.
 
+    Folders that match equally are no reason here, because the review screen shows them to choose.
+
     Args:
         file (ResolvedFile): The planned change.
         symbols (Symbols): The symbols the console can print.
@@ -130,8 +132,6 @@ def reason_lines(file: ResolvedFile, *, symbols: Symbols = UNICODE_SYMBOLS) -> t
     """
     plan = file.plan
     lines: list[str] = []
-    if plan.tied_count:
-        lines.append(LEFT_REASON_MESSAGES[LeftReason.FOLDERS_TIED].format(count=plan.tied_count))
     if plan.date is not None and plan.date.other_reading is not None and file.holds_planned_date:
         lines.append(_date_reading_line(plan.date, plan.date.other_reading, symbols=symbols))
     if file.numbered_from is not None:
@@ -217,7 +217,11 @@ def _changed_heading(
 def _change_notes(report: _Report, change: ChangedFile) -> tuple[str, ...]:
     """List what to know about a change beyond its new name, before or after it is made."""
     if report.kind.is_prediction:
-        return reason_lines(change.file, symbols=report.symbols)
+        # Without a screen, only this line says that another folder matches as well
+        plan = change.file.plan
+        tie = LEFT_REASON_MESSAGES[LeftReason.FOLDERS_TIED].format(count=plan.tied_count)
+        reasons = reason_lines(change.file, symbols=report.symbols)
+        return (tie, *reasons) if plan.tied_count else reasons
     return _outcome_lines(change)
 
 

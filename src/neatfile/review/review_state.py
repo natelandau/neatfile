@@ -413,7 +413,7 @@ class ReviewState:
                 for option in FileOption
                 if option.value in effective
             },
-            match_count=len(self._plans[index].folders),
+            has_match=bool(self._plans[index].folders),
         )
 
     # Changes

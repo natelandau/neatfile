@@ -173,16 +173,18 @@ With `--yes`, or when the output goes to a file or a pipe, a file that matches t
 ```text
 ╭─ work · 5 files ─────────────────────────────────────────────────────────────╮
 │      Original                   New name                   Where             │
-│ Worth a look 2                                                               │
+│ Worth a look 1                                                               │
 │   ●! Invoice ACME 3-3-25.pdf    2025-03-03-in…acme-2.pdf   finance/invoices  │
-│ › ●  invoice budget.pdf         2025-11-20-in…-budget.pdf  finance/budgets   │
 │                                                                              │
-│ Ready 2                                                                      │
+│ Ready 3                                                                      │
+│ › ●  invoice budget.pdf         2025-11-20-in…-budget.pdf  finance/budgets   │
 │   ●  Invoice ACME…3 2025.pdf    2025-03-03-in…e-acme.pdf   finance/invoices  │
 │   ●  New campaign assets.zip    2025-11-20-ne…-assets.zip  marketing/c…aigns │
 │                                                                              │
 │ No folder found, will stay put 1                                             │
 │   ○  IMG_4431.jpg               2025-11-20-img-4431.jpg                      │
+│                                                                              │
+│                                                                              │
 ╰───────────────────────────────────────────────────────────────────── 2 of 5 ─╯
 ╭─ Details ────────────────────────────────────────────────────────────────────╮
 │ Now      invoice budget.pdf                                                  │
@@ -193,8 +195,6 @@ With `--yes`, or when the output goes to a file or a pipe, a file that matches t
 │   finance/invoices  ━━━━━━━━━─  invoices                                     │
 │   finance           ━━━━──────  finance                                      │
 │   stay here                                                                  │
-│                                                                              │
-│ 2 folders match equally                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────╯
   a apply 4  q quit  │  c keep name  d date  p project  o options  ←→ folder
 ```
@@ -203,8 +203,8 @@ Each row shows the original name and the new name of a file. `Where` shows its f
 
 The list has these groups:
 
--   `Worth a look`: neatfile made a choice that can be wrong. Two or more folders match equally, a date can be read in two ways, or the name is already taken. If you press `a`, these files change too, and a file with equal matches goes to the first folder.
--   `Ready`: the change is clear.
+-   `Worth a look`: neatfile made a choice that can be wrong. A date can be read in two ways, or the name is already taken. If you press `a`, these files change too.
+-   `Ready`: the change is clear. If more than one folder matches, the file goes to the first one in the details. Press Left or Right to choose a different one.
 -   `No folder found, will stay put`: no folder matches the name. The file stays as it is. Press `f` to choose a folder, or `c` to clean its name in its own folder.
 -   `No change needed`: the file already has the right name and folder. You can still change it.
 -   `Not found`: a path in your command does not exist.
@@ -270,7 +270,7 @@ Type a part of a project's name to make the list shorter, then press Enter. The 
 -   To remove a project from a file, choose `no project`. The file then keeps its name and folder, except for changes that you made yourself. In `clean`, it gets its clean name.
 -   If no folder in the project matches, the file stays where it is. Press `f` to choose a folder.
 -   A name, a date, an option, or a choice that you make with `c` stays with the file when you choose a different project. A folder that you choose does not.
--   If a file has no project when the screen opens, all files are in one list. An `!` marks each file to look at before you press `a`. The details show the reason, such as equal matches, a date that can be read in two ways, or a name that is taken.
+-   If a file has no project when the screen opens, all files are in one list. An `!` marks each file to look at before you press `a`. The details show the reason, such as a date that can be read in two ways, or a name that is taken.
 -   If a project has an invalid setting or its folder is missing, the list shows the problem when you choose it. You can still use the other projects.
 -   In `clean`, the first project that you choose can start the download of the word-matching model. To stop the download, press Ctrl-C.
 

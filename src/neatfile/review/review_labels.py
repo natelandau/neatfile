@@ -81,8 +81,7 @@ def opening_group(file: ResolvedFile) -> str:
     if not file.changes:
         return NO_CHANGE_GROUP
     has_two_dates = plan.date is not None and plan.date.other_reading is not None
-    is_uncertain = plan.tied_count > 0 or has_two_dates or has_name_clash(file)
-    return WORTH_A_LOOK_GROUP if is_uncertain else READY_GROUP
+    return WORTH_A_LOOK_GROUP if has_two_dates or has_name_clash(file) else READY_GROUP
 
 
 def is_untouched(decision: Decision) -> bool:

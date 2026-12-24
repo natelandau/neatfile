@@ -218,16 +218,15 @@ def test_long_project_name_leaves_room_for_the_file(review, tmp_path, render_pro
     assert "ppp" in selected_line(state)
 
 
-def test_tied_file_needs_attention(review, project_roots):
-    """Verify a file that two folders match equally well is marked."""
+def test_tied_file_is_like_any_other(review, project_roots):
+    """Verify a file is not marked for a tie, because its folders are on the screen to choose."""
     (project_roots["home"] / "Archive/Budget").mkdir(parents=True)
     state = review(BUDGET, OTHER_BUDGET)
-    assert UNICODE_SYMBOLS.attention not in selected_line(state)
 
     choose_project(state, "home")
 
     assert state.files[0].plan.tied_count
-    assert UNICODE_SYMBOLS.attention in selected_line(state)
+    assert UNICODE_SYMBOLS.attention not in selected_line(state)
 
 
 def test_choosing_the_same_project_again_keeps_the_folder(review, project_roots):
