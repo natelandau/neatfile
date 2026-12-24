@@ -301,14 +301,16 @@ Press `o` to change the options of one file. The other files keep their options,
 
 ```text
 ╭─ Options ────────────────────────────────────────────────────────────────────╮
-│   Case          lower           from project work                            │
-│ › Separator     ‹ underscore ›  changed                                      │
-│   Date format   %Y-%m-%d        from your settings                           │
-│   Match words   none            default                                      │
-│   Backup        keep one        default                                      │
+│   Case            lower           from project work                          │
+│ › Separator       ‹ underscore ›  changed                                    │
+│   Date format     %Y-%m-%d        from your settings                         │
+│   Match words     none            default                                    │
+│   If file exists  back it up      default                                    │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-  ↑↓ select  ←→ change  ⏎ type  r default  esc close
+  ↑↓ select  ←→ change  r default  esc close
 ```
+
+The list has only the options that can change the selected file. For example, match words need a project, and the case needs a clean name.
 
 Each line shows the value of an option and its source: the default of neatfile, your settings, a project, an environment variable, or the command. `changed` marks a value that you changed for this file.
 
@@ -318,12 +320,12 @@ Each line shows the value of an option and its source: the default of neatfile, 
 | Separator | `--separator` | Left, Right |
 | Date format | `--date-format` | Press Enter, type the format, and press Enter. If you leave it empty, the file gets only a date that you choose with `d` |
 | Match words | `--term` | Press Enter, type words with spaces between them, and press Enter |
-| Backup | `--overwrite` | Left, Right |
+| If file exists | `--overwrite` | Left, Right. If the new name is taken and the new file replaces the old one, `back it up` keeps a copy of the old file, and `overwrite it` does not |
 
 -   The list shows each change immediately. Press Esc to close the options and keep the changes.
 -   To use the value from the settings again, select the option and press `r`.
 -   If a file has no change yet, an option changes only the name in dim text. To use that name, press `c`.
--   Match words replace the words from `--term` and from your settings. neatfile then looks for matching folders again.
+-   Match words replace the words from `--term` and from your settings. neatfile then looks for matching folders again. If folders match equally, a folder that only your words match comes first.
 -   The case, separator, and date format do not change the matching folders of a file.
 
 ## Use neatfile in scripts

@@ -28,16 +28,16 @@ from .text_input import TextInput
 
 OPTIONS_TITLE = "Options"
 NONE_LABEL = "none"
-KEEP_BACKUP_LABEL = "keep one"
+KEEP_BACKUP_LABEL = "back it up"
+OVERWRITE_LABEL = "overwrite it"
 CHANGED_SOURCE = "changed"
 DEFAULT_SOURCE = "default"
 COMMAND_SOURCE = "from the command"
 NAMED_SOURCE = "from {name}"
 SETTINGS_SOURCE = "from your settings"
-NAME_NOT_CLEANED_NOTE = "no effect without cleaning"
-NO_PROJECT_NOTE = "no effect without a project"
+EDIT_HINT = "Enter to edit"
 
-_LABEL_WIDTH = 14
+_LABEL_WIDTH = 16
 _NARROWEST_VALUE = 12
 _GAP = "  "
 
@@ -52,14 +52,18 @@ class FileOption(Enum):
     BACKUP = "overwrite_existing"
 
 
-_LABELS = {
+OPTION_LABELS = {
     FileOption.CASE: "Case",
     FileOption.SEPARATOR: "Separator",
     FileOption.DATE_FORMAT: "Date format",
     FileOption.MATCH_WORDS: "Match words",
-    FileOption.BACKUP: "Backup",
+    FileOption.BACKUP: "If file exists",
 }
-_OPTIONS = tuple(FileOption)
+# What an empty field shows, so a person knows what to type
+_EXAMPLES = {
+    FileOption.DATE_FORMAT: "such as %Y-%m-%d",
+    FileOption.MATCH_WORDS: "such as invoice taxes",
+}
 # The options with a few fixed values. The others take typed text.
 _VALUES: Mapping[FileOption, Sequence[object]] = {
     FileOption.CASE: tuple(TransformCase),
@@ -75,17 +79,15 @@ class FileSettings:
     Attributes:
         config (Config): The settings, with the changed ones applied.
         changed (ChangedSettings): The settings a person changed.
-        sources (Mapping[FileOption, SettingSource | None]): Where each value comes from, or None
-            for a changed one.
-        is_cleaned (bool): Whether the file gets a clean name, unless a person typed one.
-        has_project (bool): Whether the file is matched to the folders of a project.
+        sources (Mapping[FileOption, SettingSource | None]): Where the value of each option comes
+            from, or None for a changed one. It has only the options that can change the file.
+        match_count (int): How many folders match the file.
     """
 
     config: Config
     changed: ChangedSettings
     sources: Mapping[FileOption, SettingSource | None]
-    is_cleaned: bool
-    has_project: bool
+    match_count: int
 
     def value(self, option: FileOption) -> object:
         """Return the value of an option.
@@ -109,7 +111,7 @@ class FileSettings:
         """
         match self.value(option):
             case bool() as overwrites:
-                return NONE_LABEL if overwrites else KEEP_BACKUP_LABEL
+                return OVERWRITE_LABEL if overwrites else KEEP_BACKUP_LABEL
             case Enum() as choice:
                 return choice.name.lower()
             case tuple() as words:
@@ -137,20 +139,25 @@ class FileSettings:
             return SETTINGS_SOURCE
         return NAMED_SOURCE.format(name=name_source(source))
 
-    def note(self, option: FileOption) -> str:
-        """Say why an option does nothing for the file now.
+    def remark(self, option: FileOption) -> str:
+        """Say where the value of an option comes from, and what changed words led to.
 
         Args:
             option (FileOption): The option.
 
         Returns:
-            str: The reason, or an empty text when the option has an effect.
+            str: The text, safe to print.
         """
-        if option is FileOption.CASE and not self.is_cleaned:
-            return NAME_NOT_CLEANED_NOTE
-        if option is FileOption.MATCH_WORDS and not self.has_project:
-            return NO_PROJECT_NOTE
-        return ""
+        source = self.source(option)
+        if option is not FileOption.MATCH_WORDS or self.sources[option] is not None:
+            return source
+        match self.match_count:
+            case 0:
+                return f"{source}, no folder matches"
+            case 1:
+                return f"{source}, 1 folder matches"
+            case count:
+                return f"{source}, {count} folders match"
 
 
 class OptionsPanel:
@@ -174,11 +181,11 @@ class OptionsPanel:
             change (Callable[[ChangedSettings], str | None]): Gives the file other settings, or
                 returns the reason why it keeps the ones it has.
         """
-        self.rows = len(_OPTIONS)
+        self.rows = len(FileOption)
         self.error: str | None = None
         self._read = read
         self._change = change
-        self._place = 0
+        self._selected = next(iter(read().sources))
         self._top = 0
         self._typed: TextInput | None = None
 
@@ -186,6 +193,11 @@ class OptionsPanel:
     def is_typing(self) -> bool:
         """Report whether the field of an option is open."""
         return self._typed is not None
+
+    @property
+    def takes_text(self) -> bool:
+        """Report whether the selected option takes typed text, rather than a few fixed values."""
+        return self._selected not in _VALUES
 
     def press(self, key: str) -> bool:
         """Move, change an option, or edit its text with one key.
@@ -202,19 +214,21 @@ class OptionsPanel:
             return True
         if key == "escape":
             return False
-        option = self._selected
-        if (step := list_step(key, page=len(_OPTIONS))) is not None:
-            self._place = max(min(self._place + step, len(_OPTIONS) - 1), 0)
+        settings = self._read()
+        shown = tuple(settings.sources)
+        if (step := list_step(key, page=len(shown))) is not None:
+            place = shown.index(self._selected) + step
+            self._selected = shown[max(min(place, len(shown) - 1), 0)]
         elif key == "r":
-            self._set(option, None)
-        elif option in _VALUES:
-            if key in {"left", "right"}:
-                values = _VALUES[option]
-                place = values.index(self._read().value(option)) + (1 if key == "right" else -1)
-                self._set(option, values[place % len(values)])
-        elif key == "enter":
-            text = self._read().text(option)
-            self._typed = TextInput(text=text, cursor=len(text))
+            self._set(None)
+        elif self.takes_text:
+            if key in {"enter", "left", "right"}:
+                text = settings.text(self._selected)
+                self._typed = TextInput(text=text, cursor=len(text))
+        elif key in {"left", "right"}:
+            values = _VALUES[self._selected]
+            place = values.index(settings.value(self._selected)) + (1 if key == "right" else -1)
+            self._set(values[place % len(values)])
         return True
 
     def _press_in_field(self, key: str, typed: TextInput) -> None:
@@ -224,20 +238,23 @@ class OptionsPanel:
         elif key != "enter":
             typed.press(key)
         else:
-            option = self._selected
             # Text left as it was follows the settings of the next project, if it did so before
-            if typed.text != self._read().text(option):
-                is_words = option is FileOption.MATCH_WORDS
+            if typed.text != self._read().text(self._selected):
+                is_words = self._selected is FileOption.MATCH_WORDS
                 self._set(
-                    option,
-                    tuple(dict.fromkeys(typed.text.split())) if is_words else typed.text.strip(),
+                    tuple(dict.fromkeys(typed.text.split())) if is_words else typed.text.strip()
                 )
             if self.error is None:
                 self._typed = None
 
-    def _set(self, option: FileOption, value: object) -> None:
-        """Change one setting of the file, or take the change back with None."""
-        self.error = self._change(replace(self._read().changed, **{option.value: value}))
+    def _set(self, value: object) -> None:
+        """Change the selected setting of the file, or take the change back with None."""
+        changed = replace(self._read().changed, **{self._selected.value: value})
+        self.error = self._change(changed)
+        shown = tuple(self._read().sources)
+        if self._selected not in shown:
+            # Other folder matches can leave a file untouched, which changes what has an effect
+            self._selected = shown[0]
 
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
         """Yield the problem, then as many options as fit, one line each."""
@@ -248,54 +265,47 @@ class OptionsPanel:
             problem = console.render_lines(problem_text(self.error), options)[: self.rows - 1]
             yield SegmentLines(problem, new_lines=True)
 
-        height = max(min(self.rows - len(problem), len(_OPTIONS)), 1)
-        self._top = scroll_top(
-            self._top, selected=self._place, height=height, line_count=len(_OPTIONS)
-        )
         settings = self._read()
-        values = {
-            option: self._value(option, settings=settings, symbols=symbols) for option in _OPTIONS
-        }
-        remarks = [settings.note(option) or settings.source(option) for option in _OPTIONS]
+        shown = tuple(settings.sources)
+        height = max(min(self.rows - len(problem), len(shown)), 1)
+        self._top = scroll_top(
+            self._top,
+            selected=shown.index(self._selected),
+            height=height,
+            line_count=len(shown),
+        )
+        values = {option: self._value(option, settings, symbols=symbols) for option in shown}
+        remarks = {option: settings.remark(option) for option in shown}
         room = options.max_width - len(symbols.selected) - 1 - _LABEL_WIDTH
-        # A long date format or many words give way to where the values come from
-        widest = max(room - len(_GAP) - max(map(cell_len, remarks)), _NARROWEST_VALUE)
+        # A long date format or many words give way to what the line says about them
+        widest = max(room - len(_GAP) - max(map(cell_len, remarks.values())), _NARROWEST_VALUE)
         value_width = min(max(map(cell_len, values.values())), widest)
-        for option in _OPTIONS[self._top : self._top + height]:
+        for option in shown[self._top : self._top + height]:
             is_selected = option is self._selected
             line = Text(no_wrap=True, overflow="crop")
             line.append(f"{symbols.selected if is_selected else ' '} ", style="bold")
-            line.append(f"{_LABELS[option]:<{_LABEL_WIDTH}}", style="dim")
+            line.append(f"{OPTION_LABELS[option]:<{_LABEL_WIDTH}}", style="dim")
             if is_selected and self._typed is not None:
-                typed, cursor = self._typed.with_cursor(), self._typed.cursor
-                line.append_text(shorten_around(typed, cursor, room, ellipsis=symbols.ellipsis))
-            else:
-                value = shorten_middle(values[option], value_width, ellipsis=symbols.ellipsis)
-                line.append(pad_cells(value, value_width), style="bold" if is_selected else "")
-                remark = self._remark(
-                    option,
-                    settings=settings,
-                    width=room - value_width - len(_GAP),
-                    symbols=symbols,
-                )
-                line.append(f"{_GAP}{remark}", style="dim")
+                line.append_text(self._field(self._typed, width=room, symbols=symbols))
+                yield line
+                continue
+            value = shorten_middle(values[option], value_width, ellipsis=symbols.ellipsis)
+            line.append(pad_cells(value, value_width), style="bold" if is_selected else "")
+            remark, width = remarks[option], room - value_width - len(_GAP)
+            if is_selected and self.takes_text:
+                with_hint = f"{remark}, {EDIT_HINT}"
+                remark = with_hint if cell_len(with_hint) <= width else EDIT_HINT
+            remark = shorten_middle(remark, width, ellipsis=symbols.ellipsis)
+            line.append(f"{_GAP}{remark}", style="dim")
             yield line
 
-    @property
-    def _selected(self) -> FileOption:
-        """Return the selected option."""
-        return _OPTIONS[self._place]
+    def _field(self, typed: TextInput, *, width: int, symbols: Symbols) -> Text:
+        """Draw the open field, with an example while it is empty."""
+        if not typed.text:
+            return typed.with_cursor().append(f" {_EXAMPLES[self._selected]}", style="dim")
+        return shorten_around(typed.with_cursor(), typed.cursor, width, ellipsis=symbols.ellipsis)
 
-    @staticmethod
-    def _remark(option: FileOption, *, settings: FileSettings, width: int, symbols: Symbols) -> str:
-        """Return where a value comes from and why it does nothing, or only why when both are too wide."""
-        note, source = settings.note(option), settings.source(option)
-        remark = f"{source}, {note}" if note else source
-        if note and cell_len(remark) > width:
-            remark = note
-        return shorten_middle(remark, width, ellipsis=symbols.ellipsis)
-
-    def _value(self, option: FileOption, *, settings: FileSettings, symbols: Symbols) -> str:
+    def _value(self, option: FileOption, settings: FileSettings, *, symbols: Symbols) -> str:
         """Return the value to show, with arrows when Left and Right change it."""
         text = display_text(settings.text(option)) or NONE_LABEL
         if option is self._selected and option in _VALUES:

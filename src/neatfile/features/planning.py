@@ -71,6 +71,27 @@ def _find_tied_folders(
     return folders, len(tied)
 
 
+def _put_folders_of_terms_first(
+    folders: tuple[FolderChoice, ...], *, tied_count: int, by_name: tuple[FolderChoice, ...]
+) -> tuple[FolderChoice, ...]:
+    """Order tied folders so those that only the extra terms match come first.
+
+    A person names terms to point at a folder, so such a folder is the better first choice. The
+    folders still tie, because the scores say nothing about it.
+
+    Args:
+        folders (tuple[FolderChoice, ...]): Matching folders, the tied ones first.
+        tied_count (int): How many folders tie.
+        by_name (tuple[FolderChoice, ...]): The folders that match the filename without the terms.
+
+    Returns:
+        tuple[FolderChoice, ...]: The folders in their new order.
+    """
+    name_paths = {folder.path for folder in by_name}
+    tied = sorted(folders[:tied_count], key=lambda folder: folder.path in name_paths)
+    return (*tied, *folders[tied_count:])
+
+
 @dataclass(frozen=True)
 class NameRules:
     """Say how to change one name.
@@ -207,6 +228,9 @@ def plan_file(
     if mode.sorts and project is not None:
         matches = match_folders(file=file, project=project, user_terms=config.user_terms)
         folders, tied_count = _find_tied_folders(matches, current_folder=source.parent)
+        if tied_count and config.user_terms:
+            by_name = match_folders(file=file, project=project, user_terms=())
+            folders = _put_folders_of_terms_first(folders, tied_count=tied_count, by_name=by_name)
     needs_folder = mode.sorts and not folders
 
     suggested_name = ""

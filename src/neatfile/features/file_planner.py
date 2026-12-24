@@ -169,6 +169,36 @@ class FilePlanner:
             return None
         return self.settings_for(choices.project_name).origins[name][-1]
 
+    def effective_settings(self, index: int, choices: FileChoices) -> frozenset[str]:
+        """Return the settings that can change what happens to a file, so a screen offers no others.
+
+        Args:
+            index (int): The file's place in the plan.
+            choices (FileChoices): What a person chose for it.
+
+        Returns:
+            frozenset[str]: The settings, as `ChangedSettings` names them.
+
+        Raises:
+            OSError: If the file cannot be read.
+            UnusableProjectError: If the project cannot be used in this run.
+        """
+        match = self._match(index, choices)
+        # An untouched file shows the clean name on offer, which follows the settings too
+        is_offered = self._mode.cleans and self._is_untouched(match, choices)
+        shows_clean_name = is_offered or self._cleans(match, choices)
+        has_date = choices.date is not NoDate.NO_DATE and (
+            shows_clean_name or choices.date is not None or self._adds_date_of_run(match, choices)
+        )
+        effects = {
+            "transform_case": shows_clean_name,
+            "separator": shows_clean_name or has_date,
+            "date_format": has_date,
+            "user_terms": choices.project_name is not None,
+            "overwrite_existing": True,
+        }
+        return frozenset(name for name, has_effect in effects.items() if has_effect)
+
     def cleans(self, index: int, choices: FileChoices) -> bool:
         """Report whether a file gets a clean name, by choice or by default.
 
@@ -277,8 +307,7 @@ class FilePlanner:
         match = self._match(index, choices)
         if choices.settings.overwrite_existing is not None:
             match = replace(match, keep_backup=not choices.settings.overwrite_existing)
-        waits = match.needs_project or match.needs_folder
-        if waits and self._mode is not Mode.CLEAN and not choices.asks_for_a_change:
+        if self._is_untouched(match, choices):
             plan = self._with_offered_name(match, choices)
             return PlannedChange(plan=plan, decision=starting_decision(plan, attended=True))
 
@@ -316,6 +345,11 @@ class FilePlanner:
             config=config, options=self._options, cleans=self._mode.cleans
         )
         return plan_unassigned_file(source, source=source, config=config, rules=rules)
+
+    def _is_untouched(self, match: FilePlan, choices: FileChoices) -> bool:
+        """Report whether a file stays as it is until a person asks for a change."""
+        waits = match.needs_project or match.needs_folder
+        return waits and self._mode is not Mode.CLEAN and not choices.asks_for_a_change
 
     def _changes_by_default(self, match: FilePlan, choices: FileChoices) -> bool:
         """Report whether a file changes as the run says, rather than only when somebody asks."""
@@ -391,6 +425,14 @@ class FilePlanner:
             return replace(plan, name=choices.typed_name, removed_words=())
         return plan
 
+    def _adds_date_of_run(self, match: FilePlan, choices: FileChoices) -> bool:
+        """Report whether an option of the run dates a file, also when its name is not cleaned."""
+        return (
+            self._mode.cleans
+            and self._options.option_needing_date_format is not None
+            and self._changes_by_default(match, choices)
+        )
+
     def _name_rules(
         self, match: FilePlan, choices: FileChoices, *, command_date: FoundDate | None
     ) -> NameRules:
@@ -406,10 +448,7 @@ class FilePlanner:
             return NameRules(
                 cleans=cleans, override_date=choices.date, override_source=DateSource.PERSON
             )
-        has_date_option = self._options.option_needing_date_format is not None
-        changes_date = cleans or (
-            self._mode.cleans and has_date_option and self._changes_by_default(match, choices)
-        )
+        changes_date = cleans or self._adds_date_of_run(match, choices)
         if changes_date and choices.typed_name is None:
             self._require_date_format(choices)
         return NameRules(

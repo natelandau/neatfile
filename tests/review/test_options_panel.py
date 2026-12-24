@@ -3,7 +3,7 @@
 import pytest
 
 from neatfile.constants import Mode
-from neatfile.review.options_panel import NAME_NOT_CLEANED_NOTE, NO_PROJECT_NOTE
+from neatfile.review.options_panel import OPTION_LABELS, FileOption
 from neatfile.utils.model_download import ModelDownloadError
 from neatfile.views.text import UNICODE_SYMBOLS
 from tests.review.conftest import (
@@ -145,8 +145,7 @@ def test_match_words_change_the_folders(review, project_roots):
 
     set_text(state, MATCH_WORDS, "  taxes   taxes ")
 
-    assert taxes in {folder.path for folder in state.plan.files[0].folders}
-    assert state.decisions[0].folder == state.plan.files[0].best_folder
+    assert state.decisions[0].folder == taxes
 
 
 def test_chosen_folder_stays_when_the_words_change(review, project_roots, inbox):
@@ -240,30 +239,51 @@ def test_changed_option_leaves_an_untouched_file_alone(review):
     assert state.decisions[0].name == offered
 
 
-def test_option_without_an_effect_says_so(review):
-    """Verify the case and the match words say when they change nothing, and only then."""
-    state = review(NAME)
-    state.press("o")
-    without_effect = details(state).splitlines()
-    state.press("escape")
-    choose_project(state, "work")
-    state.press("o")
-    with_effect = details(state).splitlines()
+@pytest.mark.parametrize(
+    ("mode", "project_name", "keys", "expected"),
+    [
+        (Mode.PROCESS, None, (), {CASE, SEPARATOR, DATE_FORMAT, BACKUP}),
+        (Mode.PROCESS, "work", (), {CASE, SEPARATOR, DATE_FORMAT, MATCH_WORDS, BACKUP}),
+        (Mode.SORT, "work", (), {MATCH_WORDS, BACKUP}),
+        (Mode.SORT, "work", ("c",), {CASE, SEPARATOR, DATE_FORMAT, MATCH_WORDS, BACKUP}),
+        (Mode.CLEAN, None, (), {CASE, SEPARATOR, DATE_FORMAT, BACKUP}),
+        (Mode.CLEAN, None, ("c",), {BACKUP}),
+    ],
+)
+def test_panel_lists_only_options_with_an_effect(review, mode, project_name, keys, expected):
+    """Verify a person sees every option that can change the file, and no other."""
+    state = review(NAME, mode=mode, project_name=project_name)
 
-    notes = {CASE: NAME_NOT_CLEANED_NOTE, MATCH_WORDS: NO_PROJECT_NOTE}
-    for place, note in notes.items():
-        assert note in without_effect[place]
-        assert note not in with_effect[place]
+    press_all(state, *keys, "o")
+
+    shown = details(state)
+    labels = [OPTION_LABELS[option] for option in FileOption]
+    assert {place for place, label in enumerate(labels) if label in shown} == expected
 
 
-def test_case_has_an_effect_on_a_typed_name(review):
-    """Verify the panel does not say that the case does nothing when it replaces a typed name."""
+def test_chosen_date_brings_the_date_options(review):
+    """Verify the format and separator can be changed once a date is added to a name."""
+    state = review(NAME, mode=Mode.SORT, project_name="work")
+    press_all(state, "d", "enter", "o")
+
+    shown = details(state)
+
+    assert OPTION_LABELS[FileOption.DATE_FORMAT] in shown
+    assert OPTION_LABELS[FileOption.SEPARATOR] in shown
+    assert OPTION_LABELS[FileOption.CASE] not in shown
+
+
+@pytest.mark.parametrize("key", ["left", "right", "enter"])
+def test_every_change_key_opens_a_typed_option(review, key):
+    """Verify no key that changes other options does nothing on one that takes text."""
     state = review(NAME, project_name="work")
-    rename(state, "my own.pdf")
+    select_option(state, DATE_FORMAT)
 
-    state.press("o")
+    state.press(key)
+    erase_all(state)
+    press_all(state, *"%Y", "enter")
 
-    assert NAME_NOT_CLEANED_NOTE not in details(state)
+    assert state.decisions[0].name == "2024_budget_report.pdf"
 
 
 def test_failed_download_shows_in_the_panel(review, mocker):

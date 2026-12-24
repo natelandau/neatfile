@@ -48,9 +48,10 @@ from .project_picker import NO_PROJECT_LABEL, ProjectPicker
 from .review_labels import (
     ALL_FILES_GROUP,
     APPLY_HINT,
+    CHANGE_OPTION_KEYS,
     CHOOSE_DATE_KEYS,
-    CHOOSE_OPTIONS_KEYS,
     CHOOSE_PROJECT_KEYS,
+    EDIT_OPTION_KEYS,
     FILE_HINT,
     FILTER_KEYS,
     FIND_FOLDER_KEYS,
@@ -86,7 +87,6 @@ _KEYS_WHILE_OPEN: Mapping[type, str] = {
     FolderSearch: FIND_FOLDER_KEYS,
     ProjectPicker: CHOOSE_PROJECT_KEYS,
     DatePicker: CHOOSE_DATE_KEYS,
-    OptionsPanel: CHOOSE_OPTIONS_KEYS,
     ListFilter: FILTER_KEYS,
 }
 
@@ -358,16 +358,16 @@ class ReviewState:
     def _file_settings(self, index: int) -> FileSettings:
         """Return the settings of a file as they are now."""
         choices = self._choices[index]
+        effective = self._planner.effective_settings(index, choices)
         return FileSettings(
             config=self._planner.config_for(choices),
             changed=choices.settings,
             sources={
                 option: self._planner.setting_source(option.value, choices=choices)
                 for option in FileOption
+                if option.value in effective
             },
-            # A changed case replaces a typed name, so such a name does not take its effect away
-            is_cleaned=self._planner.cleans(index, choices),
-            has_project=choices.project_name is not None,
+            match_count=len(self._plans[index].folders),
         )
 
     # Changes
@@ -698,8 +698,10 @@ class ReviewState:
 
     def _key_line(self) -> str:
         """Name the keys that do something now."""
-        if isinstance(self._mode, OptionsPanel) and self._mode.is_typing:
-            return RENAME_KEYS
+        if isinstance(self._mode, OptionsPanel):
+            if self._mode.is_typing:
+                return RENAME_KEYS
+            return EDIT_OPTION_KEYS if self._mode.takes_text else CHANGE_OPTION_KEYS
         if self._mode is not None:
             return _KEYS_WHILE_OPEN[type(self._mode)]
 
