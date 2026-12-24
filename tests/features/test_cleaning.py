@@ -507,15 +507,16 @@ def test_portable_name(typed: str, expected: str | None) -> None:
     assert portable_name(typed) == expected
 
 
-@pytest.mark.parametrize("date_format", ["/", "//", ":"])
+@pytest.mark.parametrize("date_format", ["/", "//", ":", ".", "..", "/../"])
+@pytest.mark.parametrize("suffix", ["", ".pdf"])
 @pytest.mark.parametrize("date_only", [True, False])
 def test_date_format_without_usable_characters_keeps_the_name(
-    default_config, date_format, date_only
+    default_config, date_format, suffix, date_only
 ) -> None:
     """Verify a date format never makes a name that is a path to another folder."""
     cleaned = clean_name(
         stem="2024-01-01",
-        suffix=".pdf",
+        suffix=suffix,
         config=replace(default_config, date_format=date_format),
         override_date=None,
         date_only=date_only,

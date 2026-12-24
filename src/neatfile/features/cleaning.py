@@ -513,8 +513,8 @@ def clean_name(
         )
         pp.trace(display_text(f"CLEAN (add date): {new_stem}"))
 
-    # A date format can write only characters that no name can have, such as a slash
-    if not _WINDOWS_INVALID_CHARACTERS.sub("", new_stem):
+    # A date format can write only characters that make no name, such as a slash or two dots
+    if not _WINDOWS_INVALID_CHARACTERS.sub("", new_stem).strip(". "):
         new_stem = stem
         planned_date = None
         pp.trace(display_text(f"CLEAN (empty name): keeping {stem}"))
