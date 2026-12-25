@@ -154,7 +154,7 @@ neatfile process --yes --project=work ~/Downloads
 
 These options change what a run does:
 
--   `--date=DATE` uses this date instead of the one in the filename. It needs a date format, from `date_format` or `--date-format`.
+-   `--date=DATE` removes the date that the filename has, and adds this date to each file. DATE can be text such as `2025-03-31`, `'March 31 2025'`, or `yesterday`. If neatfile cannot read a date in the text, it changes nothing and exits with code 2. This option needs a date format, from `date_format` or `--date-format`. Without `--date`, neatfile uses the date in the filename, then the date in the file's metadata, then the file date that `date_fallback` selects.
 -   `--date-only` adds the date and leaves the rest of the name alone. It also needs a date format.
 -   `--overwrite` replaces existing files without a backup.
 -   `--term=WORD` matches files to folders by this word, for `sort` and `process`. Repeat it for more words.
