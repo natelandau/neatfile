@@ -5,6 +5,8 @@
 
 # How to interpret ambiguous date formats such as 03-04-12.
 # Defaults to US format with month first.
+# If date_format is %y%m%d, %d%m%y, or %m%d%y, or one of these with %Y, a run of digits
+# with the same length, such as 240506, is read in the order of date_format instead.
 # Options: "day", "month", "year"
 date_first = "month"
 

@@ -1,11 +1,11 @@
 """Filename cleaning feature module."""
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from typing import assert_never
 
-from datefind import FoundDate, find_date
+from datefind import FoundDate, find_dates
 from nclutils import pp
 
 from neatfile.config import Config, write_sample_date
@@ -36,6 +36,18 @@ from neatfile.utils.text import display_text
 
 _SEPARATOR_RUN = f"[{re.escape(''.join(SEPARATOR_CHARACTERS))}]*"
 _SHORT_DIGIT_RUN = re.compile(r"\d{4,7}")
+# The order of the numbers in each format that writes a full date as one run of digits
+_DIGIT_FORMAT_ORDERS: dict[str, DateFirst] = {
+    "%y%m%d": DateFirst.YEAR,
+    "%Y%m%d": DateFirst.YEAR,
+    "%d%m%y": DateFirst.DAY,
+    "%d%m%Y": DateFirst.DAY,
+    "%m%d%y": DateFirst.MONTH,
+    "%m%d%Y": DateFirst.MONTH,
+}
+# A weekday that agrees with the date after it is part of the date text
+_WEEKDAY_PREFIX = r"(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*[\W_]+)?"
+_MONTHS_PER_YEAR = 12
 # Writes a date that a person chose when the settings add none
 DEFAULT_DATE_FORMAT = "%Y-%m-%d"
 
@@ -56,6 +68,14 @@ _WINDOWS_RESERVED_NAMES: frozenset[str] = frozenset(
 )
 
 
+@dataclass(frozen=True)
+class _DateReading:
+    """Pair a date with the order its numbers were read in, so the other order can be offered."""
+
+    found: FoundDate
+    order: DateFirst
+
+
 def _reads_short_digit_dates(config: Config) -> bool:
     """Decide whether runs of 4 to 7 digits count as dates.
 
@@ -73,22 +93,99 @@ def _reads_short_digit_dates(config: Config) -> bool:
     return _SHORT_DIGIT_RUN.fullmatch(write_sample_date(config.date_format)) is not None
 
 
-def _first_date(text: str, *, config: Config) -> FoundDate | None:
-    """Return the first date in `text`, so callers can both use it and strip its text.
+def _find_dates(text: str, *, config: Config, first: DateFirst) -> Iterator[FoundDate]:
+    """Return every date in `text`, with ambiguous numeric dates read in the order `first`."""
+    return find_dates(
+        text=text,
+        first=first.value,
+        tz=config.tz,
+        short_digit_dates=_reads_short_digit_dates(config),
+    )
+
+
+def _digits_like_format(date_text: str, *, config: Config) -> str | None:
+    """Return the run of digits in a date when `date_format` writes one of the same length."""
+    if config.date_format not in _DIGIT_FORMAT_ORDERS:
+        return None
+    digit_count = len(write_sample_date(config.date_format))
+    match = re.fullmatch(
+        pattern=rf"{_WEEKDAY_PREFIX}(?P<digits>\d{{{digit_count}}})",
+        string=date_text,
+        flags=re.IGNORECASE,
+    )
+    return None if match is None else match.group("digits")
+
+
+def _read_in_date_format(candidate: FoundDate, *, config: Config) -> FoundDate | None:
+    """Return a date as `date_format` reads it, or None when the format cannot have written it.
+
+    Args:
+        candidate (FoundDate): A date found in the order of the format.
+        config (Config): The settings that hold `date_format`.
+
+    Returns:
+        FoundDate | None: The date, or None when its text is not a run of digits like those the
+            format writes, or gives a day that does not exist.
+    """
+    digits = _digits_like_format(candidate.match, config=config)
+    if digits is None:
+        return None
+
+    # datefind takes 19 or 20 in a run as the start of a four-digit year, reading 201231 as
+    # 2012-3-1. Separators between the numbers leave one reading.
+    number_pattern = re.sub(
+        pattern="%.",
+        repl=lambda directive: r"(\d{4})" if directive.group() == "%Y" else r"(\d{2})",
+        string=config.date_format,
+    )
+    separated = re.sub(
+        pattern=number_pattern, repl=lambda numbers: "-".join(numbers.groups()), string=digits
+    )
+    written = next(
+        _find_dates(separated, config=config, first=_DIGIT_FORMAT_ORDERS[config.date_format]), None
+    )
+    if written is None or written.match != separated:
+        return None
+    return replace(candidate, datetime=written.datetime, precision=written.precision)
+
+
+def _read_first_date(text: str, *, config: Config) -> _DateReading | None:
+    """Return the first date in `text` with the order it was read in.
+
+    A run of digits like those `date_format` writes is read in the order of the format, so a
+    renamed file keeps its date on the next run. Every other date follows `date_first`.
 
     Args:
         text (str): The text to search.
         config (Config): The settings that decide how numeric dates are read and the time zone.
 
     Returns:
-        FoundDate | None: The first date found, or None when the text holds no date.
+        _DateReading | None: The first date found, or None when the text holds no date.
     """
-    return find_date(
-        text=text,
-        first=config.date_first.value,
-        tz=config.tz,
-        short_digit_dates=_reads_short_digit_dates(config),
-    )
+    found = next(_find_dates(text, config=config, first=config.date_first), None)
+    configured = None if found is None else _DateReading(found=found, order=config.date_first)
+    format_order = _DIGIT_FORMAT_ORDERS.get(config.date_format)
+    if format_order is None:
+        return configured
+
+    digit_count = len(write_sample_date(config.date_format))
+    # The first search in another order compiles a large pattern, so skip it when nothing can match
+    if re.search(rf"\d{{{digit_count}}}", text) is None:
+        return configured
+
+    for candidate in _find_dates(text, config=config, first=format_order):
+        if found is not None and candidate.span[0] > found.span[0]:
+            break
+        written = _read_in_date_format(candidate, config=config)
+        if written is not None:
+            return _DateReading(found=written, order=format_order)
+    return configured
+
+
+def _first_date(text: str, *, config: Config) -> FoundDate | None:
+    """Return the first date in `text`, for callers that do not need the order it was read in."""
+    reading = _read_first_date(text, config=config)
+    return None if reading is None else reading.found
 
 
 def find_date_text(stem: str, *, config: Config) -> str:
@@ -142,20 +239,23 @@ def _remove_date_text(stem: str, date_text: str) -> str:
     return re.sub(pattern=pattern, repl=_replacement, string=stem)
 
 
-def _other_date_reading(*, name_body: str, found: FoundDate, config: Config) -> FoundDate | None:
+def _other_date_reading(
+    reading: _DateReading, *, name_body: str, config: Config
+) -> FoundDate | None:
     """Return what an ambiguous numeric date means under the other day/month order.
 
     Args:
+        reading (_DateReading): The date and the order it was read in.
         name_body (str): The name the date was found in.
-        found (FoundDate): The date read with the configured order.
-        config (Config): The settings that hold the configured day/month order.
+        config (Config): The settings that decide which runs of digits are dates and the time zone.
 
     Returns:
         FoundDate | None: The other reading, or None when the date reads one way only: the order is
             neither day nor month first, the name gives the year first, or both orders agree.
     """
+    found = reading.found
     swapped_order: DateFirst
-    match config.date_first:
+    match reading.order:
         case DateFirst.MONTH:
             swapped_order = DateFirst.DAY
         case DateFirst.DAY:
@@ -166,9 +266,14 @@ def _other_date_reading(*, name_body: str, found: FoundDate, config: Config) -> 
     if found.precision != "day":
         return None
 
-    other: FoundDate | None = _first_date(
-        text=name_body, config=replace(config, date_first=swapped_order)
-    )
+    # The other search can split such a run in other places, which is not a swap of day and month
+    if (
+        found.date.day > _MONTHS_PER_YEAR
+        and _digits_like_format(found.match, config=config) is not None
+    ):
+        return None
+
+    other: FoundDate | None = next(_find_dates(name_body, config=config, first=swapped_order), None)
     if (
         other is None
         or other.match != found.match
@@ -188,14 +293,14 @@ def name_date_readings(stem: str, *, config: Config) -> tuple[FoundDate, ...]:
         config (Config): The settings that decide how numeric dates are read and the time zone.
 
     Returns:
-        tuple[FoundDate, ...]: The date under the configured day/month order, then under the other
-            order when that gives another day. Empty when the stem holds no date.
+        tuple[FoundDate, ...]: The date in the order from the settings, then with day and month
+            swapped when that gives another day. Empty when the stem holds no date.
     """
-    found = _first_date(text=stem, config=config)
-    if found is None:
+    reading = _read_first_date(stem, config=config)
+    if reading is None:
         return ()
-    other = _other_date_reading(name_body=stem, found=found, config=config)
-    return (found,) if other is None else (found, other)
+    other = _other_date_reading(reading, name_body=stem, config=config)
+    return (reading.found,) if other is None else (reading.found, other)
 
 
 def written_date(found: FoundDate, *, config: Config) -> str:
@@ -220,7 +325,7 @@ def _plan_date(
     *,
     config: Config,
     name_body: str,
-    filename_date: FoundDate | None,
+    filename_reading: _DateReading | None,
     override_date: FoundDate | None,
     override_source: DateSource,
     fallback_date: Callable[[], FileDate] | None,
@@ -234,7 +339,7 @@ def _plan_date(
     Args:
         config (Config): The settings that hold the date format.
         name_body (str): The name the filename date was found in.
-        filename_date (FoundDate | None): The first date in the filename, or None.
+        filename_reading (_DateReading | None): The first date in the filename, or None.
         override_date (FoundDate | None): The date to use instead of the one in the name, or None.
         override_source (DateSource): Where `override_date` came from.
         fallback_date (Callable[[], FileDate] | None): Returns the date to use when no other date
@@ -246,12 +351,13 @@ def _plan_date(
     if not config.date_format:
         return None
 
+    filename_date: FoundDate | None = filename_reading.found if filename_reading else None
     chosen_date: FoundDate | None = override_date or filename_date
     if chosen_date is not None:
         from_name: bool = override_date is None
         other: FoundDate | None = (
-            _other_date_reading(name_body=name_body, found=chosen_date, config=config)
-            if from_name
+            _other_date_reading(filename_reading, name_body=name_body, config=config)
+            if from_name and filename_reading is not None
             else None
         )
         return PlannedDate(
@@ -513,14 +619,14 @@ def clean_name(
     # and restore it once the rest of the name is built
     name_body: str = stem.removeprefix(".") if is_dotfile else stem
 
-    filename_date: FoundDate | None = _first_date(text=name_body, config=config)
-    date_text: str = filename_date.match if filename_date else ""
+    filename_reading: _DateReading | None = _read_first_date(name_body, config=config)
+    date_text: str = filename_reading.found.match if filename_reading else ""
     planned_date: PlannedDate | None = None
     if adds_date:
         planned_date = _plan_date(
             config=config,
             name_body=name_body,
-            filename_date=filename_date,
+            filename_reading=filename_reading,
             override_date=override_date,
             override_source=override_source,
             fallback_date=fallback_date,
