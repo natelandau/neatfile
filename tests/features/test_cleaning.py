@@ -397,6 +397,60 @@ def test_clean_name_reports_other_date_reading(
     assert cleaned.date.other_reading == expected
 
 
+@pytest.mark.parametrize(
+    ("stem", "date_format", "date_first", "expected"),
+    [
+        pytest.param(
+            "240506 notes", "%y%m%d", DateFirst.DAY, date(2024, 5, 6), id="not-misread-as-day-first"
+        ),
+        pytest.param(
+            "05062024 notes", "%d%m%Y", DateFirst.MONTH, date(2024, 6, 5), id="four-digit-year"
+        ),
+        pytest.param(
+            "04-03-25 notes", "%y%m%d", DateFirst.MONTH, date(2025, 4, 3), id="separated-date"
+        ),
+        pytest.param(
+            "123124 notes", "%y%m%d", DateFirst.MONTH, date(2024, 12, 31), id="format-cannot-read"
+        ),
+        pytest.param(
+            "201231 notes", "%y%m%d", DateFirst.MONTH, date(2020, 12, 31), id="starts-like-a-year"
+        ),
+        pytest.param(
+            "200506 notes", "%y%m%d", DateFirst.YEAR, date(2020, 5, 6), id="not-year-and-month"
+        ),
+        pytest.param(
+            "202405 notes", "%y%m%d", DateFirst.MONTH, date(2024, 5, 1), id="only-year-and-month"
+        ),
+        pytest.param(
+            "Fri 050624 notes", "%y%m%d", DateFirst.MONTH, date(2005, 6, 24), id="after-a-weekday"
+        ),
+        pytest.param(
+            "240506 notes 2023-01-02",
+            "%y%m%d",
+            DateFirst.MONTH,
+            date(2024, 5, 6),
+            id="before-another-date",
+        ),
+        pytest.param(
+            "2023-01-02 notes 240506",
+            "%y%m%d",
+            DateFirst.MONTH,
+            date(2023, 1, 2),
+            id="after-another-date",
+        ),
+    ],
+)
+def test_digit_dates_follow_the_order_of_the_date_format(
+    default_config: Config, stem: str, date_format: str, date_first: DateFirst, expected: date
+) -> None:
+    """Verify a run of digits shaped like `date_format` is read in the order the format writes."""
+    config = replace(default_config, date_format=date_format, date_first=date_first)
+
+    readings = name_date_readings(stem, config=config)
+
+    assert readings[0].date == expected
+
+
 def test_clean_name_reports_date_from_each_source(dated_config: Config) -> None:
     """Verify the planned date records its day, source, and the text written into the name."""
     fallback = FileDate(value=datetime(2020, 1, 2, 9, tzinfo=UTC), source=DateSource.PHOTO)
@@ -680,18 +734,26 @@ def test_no_date_removes_the_date_and_adds_none(
 
 
 @pytest.mark.parametrize(
-    ("stem", "expected"),
+    ("stem", "date_format", "expected"),
     [
-        ("scan 4 3 25", [date(2025, 4, 3), date(2025, 3, 4)]),
-        ("scan 2025-04-03", [date(2025, 4, 3)]),
-        ("scan", []),
+        ("scan 4 3 25", "", [date(2025, 4, 3), date(2025, 3, 4)]),
+        ("scan 2025-04-03", "", [date(2025, 4, 3)]),
+        ("scan", "", []),
+        ("scan 050624", "%m%d%y", [date(2024, 5, 6), date(2024, 6, 5)]),
+        ("scan 050624", "%d%m%y", [date(2024, 6, 5), date(2024, 5, 6)]),
+        ("scan 240506", "%y%m%d", [date(2024, 5, 6)]),
+        ("scan 201119", "%d%m%y", [date(2019, 11, 20)]),
+        # Day 40 does not exist, so the format cannot have written this run
+        ("scan 050640", "%y%m%d", [date(2040, 5, 6), date(2040, 6, 5)]),
     ],
 )
 def test_name_date_readings_list_both_orders(
-    default_config: Config, stem: str, expected: list[date]
+    default_config: Config, stem: str, date_format: str, expected: list[date]
 ) -> None:
-    """Verify an ambiguous date is offered in both readings, the configured one first."""
-    readings = name_date_readings(stem, config=default_config)
+    """Verify an ambiguous date is offered in both readings, the one the settings give first."""
+    config = replace(default_config, date_format=date_format)
+
+    readings = name_date_readings(stem, config=config)
 
     assert [found.date for found in readings] == expected
 

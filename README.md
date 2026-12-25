@@ -154,7 +154,7 @@ neatfile process --yes --project=work ~/Downloads
 
 These options change what a run does:
 
--   `--date=DATE` uses this date instead of the one in the filename. It needs a date format, from `date_format` or `--date-format`.
+-   `--date=DATE` removes the date that the filename has, and adds this date to each file. DATE can be text such as `2025-03-31`, `'March 31 2025'`, or `yesterday`. If neatfile cannot read a date in the text, it changes nothing and exits with code 2. This option needs a date format, from `date_format` or `--date-format`. Without `--date`, neatfile uses the date in the filename, then the date in the file's metadata, then the file date that `date_fallback` selects.
 -   `--date-only` adds the date and leaves the rest of the name alone. It also needs a date format.
 -   `--overwrite` replaces existing files without a backup.
 -   `--term=WORD` matches files to folders by this word, for `sort` and `process`. Repeat it for more words.
@@ -164,7 +164,7 @@ For all options, run `neatfile <subcommand> --help`.
 
 neatfile skips symbolic links and shows a warning for each one. If you name a link to a folder on the command line, neatfile searches that folder. It always ignores `__pycache__` folders and names that end in `.DS_Store`, `.neatfile`, or `.stignore`, also when you name such a file on the command line.
 
-With `--yes`, or when the output goes to a file or a pipe, a file that matches two or more folders equally stays where it is, and so does a file that matches no folder. An ambiguous date does not stop a file: neatfile reads the date in the order that `date_first` sets. To see what `--yes` does before you use it, run the command with `--dry-run --yes`.
+With `--yes`, or when the output goes to a file or a pipe, a file that matches two or more folders equally stays where it is, and so does a file that matches no folder. An ambiguous date does not stop a file: neatfile reads the date in the order that `date_first` sets. If the date is digits only and has the form of `date_format`, such as `050624` from `%d%m%y`, neatfile uses the order of `date_format`. To see what `--yes` does before you use it, run the command with `--dry-run --yes`.
 
 ## The review screen
 
@@ -408,6 +408,8 @@ If a value has the wrong type, neatfile prints the key, the source, the value, a
 
 # How to interpret ambiguous date formats such as 03-04-12.
 # Defaults to US format with month first.
+# If date_format is %y%m%d, %d%m%y, or %m%d%y, or one of these with %Y, a run of digits
+# with the same length, such as 240506, is read in the order of date_format instead.
 # Options: "day", "month", "year"
 date_first = "month"
 
