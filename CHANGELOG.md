@@ -1,3 +1,23 @@
+## v7.0.0 (2026-12-29)
+
+### BREAKING CHANGE
+
+- in a terminal, clean, sort, and process open the review screen and change files only after you press Enter. To apply the changes without the screen, add --yes. If neatfile cannot read keys from the terminal, it changes nothing and exits with code 1. The --force and --confirm options are removed. When the output goes to a file or a pipe, neatfile prints one line for each changed file: the old path, a tab, and the new path. A tab, a line break, or a backslash in a path prints as an escape, such as \t. Messages and errors go to standard error. undo also shows a screen first, and needs --yes when there is no terminal. undo --dry-run exits with code 1 if a file cannot go back. A failed move exits with code 1, not 0. An invalid --date value, an empty file name, and --depth 0 are usage errors and exit with code 2. --date and --date-only need a date format, and without one neatfile stops with code 1.
+
+### Feat
+
+- **review**: set options for each file on the screen (#161)
+- **review**: choose the name, date, and project per file (#159)
+- **review**: clean files without choosing a project (#158)
+- **cli**: choose a project for each file (#157)
+- **cli**: approve every change on one review screen (#155)
+
+### Fix
+
+- **dates**: read digit-only dates in date_format order (#163)
+- **sort**: match filenames whose words are joined (#162)
+- **cli**: search a linked folder named in the command (#160)
+
 ## v6.0.0 (2026-11-25)
 
 ### BREAKING CHANGE

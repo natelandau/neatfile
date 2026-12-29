@@ -44,7 +44,7 @@ DEV_CONFIG_PATH = DEV_DIR / "dev-config.toml"
 STATE_DIR = _find_user_dir(
     "XDG_STATE_HOME", default=DEV_DIR / "state" if DEV_CONFIG_PATH.is_file() else "~/.local/state"
 )
-VERSION = "6.0.0"
+VERSION = "7.0.0"
 ALWAYS_IGNORE_FILES_REGEXES = [r"\.DS_Store$", r"\.neatfile$", r"\.stignore$", r"__pycache__"]
 NEATFILE_NAME = ".neatfile"
 NEATFILE_IGNORE_NAME = ".neatfileignore"

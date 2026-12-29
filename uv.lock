@@ -780,7 +780,7 @@ wheels = [
 
 [[package]]
 name = "neatfile"
-version = "6.0.0"
+version = "7.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "cappa" },
