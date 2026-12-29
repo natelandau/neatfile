@@ -1,17 +1,9 @@
 ---
 # https://pre-commit.com
-default_install_hook_types: [ pre-commit, pre-push, commit-msg ]
-default_stages: [ pre-commit, manual ]
+default_install_hook_types: [pre-commit, pre-push, commit-msg]
+default_stages: [pre-commit, manual]
 fail_fast: true
 repos:
-  - repo: "https://github.com/commitizen-tools/commitizen"
-    rev: v4.20.0
-    hooks:
-      - id: commitizen
-      - id: commitizen-branch
-        stages:
-          - pre-push
-
   - repo: "https://github.com/pre-commit/pygrep-hooks"
     rev: v1.10.0
     hooks:
@@ -44,7 +36,7 @@ repos:
       - id: fix-byte-order-marker
       - id: mixed-line-ending
       - id: trailing-whitespace
-        args: [ --markdown-linebreak-ext=md ]
+        args: [--markdown-linebreak-ext=md]
       - id: end-of-file-fixer
 
   - repo: "https://github.com/adrienverge/yamllint.git"
@@ -55,25 +47,37 @@ repos:
         entry: yamllint --strict --config-file .yamllint.yml
 
   - repo: "https://github.com/charliermarsh/ruff-pre-commit"
-    rev: "v0.17.6"
+    rev: "v0.17.8"
     hooks:
       - id: ruff-check
-        args: [ --no-fix ]
+        args: [--no-fix]
       - id: ruff-format
-        args: [ --check ]
+        args: [--check]
 
   - repo: "https://github.com/adhtruong/mirrors-typos"
-    rev: v1.52.2
+    rev: v1.53.0
     hooks:
       - id: typos
-        args: [ "--force-exclude" ]
-        stages: [ commit-msg, pre-commit ]
+        args: ["--force-exclude"]
+        stages: [commit-msg, pre-commit]
 
   - repo: "https://github.com/crate-ci/committed"
     rev: v1.1.12
     hooks:
       - id: committed
-        stages: [ commit-msg ]
+        stages: [commit-msg]
+      # Recheck every commit being pushed: --no-verify skips the check above, which also
+      # lets wip and fixup! commits through
+      - id: committed
+        name: committed (commits being pushed)
+        # The pushed ref can differ from the checked-out branch, and ^{commit} resolves an
+        # annotated tag, which committed cannot read. A shell expands the
+        # variable, because prek and pre-commit pass args literally.
+        entry: bash -c 'committed --no-wip --no-fixup "origin/HEAD..${PRE_COMMIT_TO_REF:-HEAD}^{commit}"'
+        args: []
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
 
   - repo: "https://github.com/rhysd/actionlint"
     rev: v1.7.12
@@ -91,7 +95,7 @@ repos:
         name: shellcheck
         entry: shellcheck --check-sourced --severity=warning
         language: system
-        types: [ shell ]
+        types: [shell]
 
       - id: ty
         name: ty

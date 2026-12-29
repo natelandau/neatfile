@@ -240,7 +240,7 @@ def _find_matching_folders(
         return []
 
     index, scores, matched, folder_scores = scored
-    block_ends = np.append(index.starts[1:], len(index.terms))
+    block_ends = np.append(index.starts[1:], [len(index.terms)])
     matches = []
     for folder_pos in np.flatnonzero(folder_scores >= threshold):
         folder = index.folders[folder_pos]
@@ -426,9 +426,6 @@ def prepare_model(*, project: Project, user_terms: tuple[str, ...]) -> None:
     Args:
         project (Project): The project whose folders are candidates.
         user_terms (tuple[str, ...]): Extra terms to match alongside the filename.
-
-    Raises:
-        cappa.Exit: If the model cannot be downloaded.
     """
     if not needs_model(project=project, user_terms=user_terms):
         return
