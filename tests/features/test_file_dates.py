@@ -133,7 +133,7 @@ def test_fallback_file_date_reads_metadata_date(
         pytest.param("scan.pdf", b"junk", id="corrupt pdf"),
         pytest.param(
             "scan.pdf",
-            pdf_with_creation_date("D:20230904123456", password="secret"),  # noqa: S106
+            pdf_with_creation_date("D:20230904123456", password="secret"),  # noqa: S106  # betterleaks:allow
             id="encrypted pdf",
         ),
         pytest.param(
