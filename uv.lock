@@ -824,7 +824,7 @@ requires-dist = [
     { name = "exifread", specifier = ">=3.5.1,<4" },
     { name = "httpx2", specifier = ">=2.0.0,<3" },
     { name = "huggingface-hub", specifier = ">=2.0.0,<3" },
-    { name = "model2vec", specifier = ">=0.10.0,<1" },
+    { name = "model2vec", specifier = ">=0.13.0,<1" },
     { name = "nclutils", specifier = ">=4.0.0,<5" },
     { name = "numpy", specifier = ">=2.5.5,<3" },
     { name = "prompt-toolkit", specifier = ">=3.0.53,<4" },

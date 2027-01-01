@@ -11,7 +11,10 @@ Run every check through duty, not the tool directly (`pytest`, `typos`, `prek`, 
 | Tests with coverage | `uv run duty test` |
 | All linters, including the format check | `uv run duty lint` |
 
-- In a Claude Code sandbox, `uv` fails with `Could not acquire lock` unless `UV_CACHE_DIR` and `PREK_HOME` point under `$TMPDIR`; set them in the local settings' `env` block, never by making `~/.cache/uv` writable.
+- In a Claude Code sandbox, `uv` and `prek` use their global caches in `~/.cache`. If either fails with `Could not acquire lock`, ask the user to add `~/.cache` to `sandbox.filesystem.allowWrite` in their user settings; do not set `UV_CACHE_DIR` or `PREK_HOME`.
+- If `uv` fails in the sandbox with `invalid peer certificate`, rerun it with `UV_SYSTEM_CERTS=false UV_NATIVE_TLS=false`.
+- In a Claude Code sandbox, create a worktree from the main checkout with `git worktree add .worktrees/NAME -b NAME`, alone in its own Bash call. Enter it with the `EnterWorktree` tool, passing its absolute path as `path`, not with `cd`: the sandbox allows `git add` and `git commit` only in a worktree entered this way.
+- If git fails in a worktree with `index.lock': Operation not permitted`, `cd` to the main checkout, then call `EnterWorktree` with the worktree's path.
 - Extra pytest arguments (`uv run duty test -k name`) bypass the cache and always run.
 - A gate that prints `already passed on` passed on this content. Treat it as passed; do not rerun the tool to confirm.
 - Before adding, changing, or scoping a gate in `duties.py`, run `uv run gate-cache --skill` and follow it.
