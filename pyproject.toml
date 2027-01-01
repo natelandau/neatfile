@@ -12,7 +12,7 @@
         "exifread>=3.5.1,<4",
         "httpx2>=2.0.0,<3",
         "huggingface-hub>=2.0.0,<3",
-        "model2vec>=0.10.0,<1",
+        "model2vec>=0.13.0,<1",
         "nclutils>=4.0.0,<5",
         "numpy>=2.5.5,<3",
         "prompt-toolkit>=3.0.53,<4",
